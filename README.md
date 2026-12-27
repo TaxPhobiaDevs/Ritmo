@@ -242,7 +242,7 @@ npm run dist:local                               # Full local Tauri v2 + Node 24
 
 ## Privacy
 
-Ritmo collects **no telemetry or analytics**. Your library and listening history stay on your machine, or in your own Google Drive `appDataFolder` if you opt in to Google Sign-in. Read the full [Privacy Policy](PRIVACY.md).
+Ritmo collects **no telemetry or analytics**. Your library and listening history stay on your machine, or in your own Google Drive `appDataFolder` if you opt in to Google Sign-in. The optional Rooms, friends and chat keep their data, including messages, on Ritmo's server. Read the full [Privacy Policy](PRIVACY.md).
 
 ## Credits & License
 
