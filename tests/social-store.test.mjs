@@ -382,6 +382,26 @@ test("what happens while an answer is on its way isn't undone by it", async () =
   h.stop();
 });
 
+test("what is said while a chat's first page loads shows in it", async () => {
+  for (const how of ["opened", "resync"]) {
+    const h = await setup();
+    await h.connected();
+    const page = later();
+    h.answers.socialGetMessages = () => page.promise;
+    h.m.useUI.getState().navigate({ name: "social", param: CHAT });
+    const loading = how === "opened" ? h.m.loadThread(CHAT) : h.m.resyncSocial();
+    await settle();
+    await h.emit(event("new", msg(4)));
+    await h.emit(event("edit", msg(1, { body: "edited", updatedAtMs: 9000 }), msg(4)));
+    await h.emit(event("delete", msg(2, { body: null, updatedAtMs: 9000, deletedAtMs: 9000 }), msg(4)));
+    assert.equal(h.s().threads[CHAT], undefined, "still loading");
+    page.done({ messages: range(1, 3), hasMore: false });
+    await loading;
+    assert.deepEqual(h.rows().map((m) => m.body), ["edited", null, "text 3", "text 4"], how);
+    h.stop();
+  }
+});
+
 test("a gap of more than a page leaves no hole", async () => {
   const h = await setup();
   h.answers.socialGetMessages = { messages: range(1, 40), hasMore: false };
@@ -525,7 +545,10 @@ test("account A's late answer never lands in account B; signing out empties the 
   await settle();
   const B = { ...profile, userId: KIM, displayName: "B" };
   Object.assign(h.answers, { socialBootstrap: boot({ profile: B }), socialListConversations: [], socialGetMessages: { messages: [], hasMore: false } });
+  h.m.useUI.getState().openShare(draft);
+  h.m.useUI.getState().openAddFriend("@sam_1");
   await h.become({ mode: "account", userId: "acct-b" });
+  assert.deepEqual([h.m.useUI.getState().shareDraft, h.m.useUI.getState().addFriend], [null, null], "nor A's windows");
   assert.equal(h.m.activeConversationId(), null, "A's chat isn't open for B");
   await h.connected();
   late.boot.done(boot());
@@ -601,7 +624,14 @@ test("accepting an invite only calls joinRoom; an invite goes when its time or i
   assert.deepEqual(h.s().roomInvites, [], "already in that room");
 
   await h.emit({ kind: "room_invite", invite: invite(6, { expiresAtMs: NOW + 900_000 }) });
+  const reading = later();
+  const stillThere = boot({ roomInvites: [...h.s().roomInvites] });
+  h.answers.socialBootstrap = () => reading.promise;
+  await h.emit({ kind: "state_changed" });
   await h.m.declineRoomInvite(h.s().roomInvites[0]);
+  h.answers.socialBootstrap = boot();
+  reading.done(stillThere);
+  await settle();
   assert.deepEqual([h.last("socialDeclineRoomInvite"), h.s().roomInvites], [[invite(6).inviteId], []]);
   h.answers.socialInviteToRoom = () => { throw new Error("They're already in this room"); };
   assert.equal(await h.m.inviteFriend(SAM), false);
@@ -650,6 +680,8 @@ test("typing shows for a while, and stops when the message comes", async () => {
   await tick(5_000);
   assert.deepEqual(h.s().typing, {});
   await h.emit(typing);
+  await h.emit(event("new", msg(4, { conversationId: CHAT2, senderId: KIM })));
+  assert.ok(CHAT in h.s().typing, "a message in another chat changes nothing here");
   await h.emit(event("new", msg(2)));
   assert.deepEqual(h.s().typing, {});
   h.stop();

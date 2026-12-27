@@ -114,6 +114,26 @@ const readChats = oneAtATime(async () => {
   return ok;
 });
 
+/** The newest pages on their way, each with what was said in its chat meanwhile: the server may have read it before that. */
+const loadingPages = new Set<{ conversationId: string; said: ChatMessage[] }>();
+
+async function readNewest(conversationId: string, run: typeof inBackground): Promise<boolean> {
+  const loading = { conversationId, said: [] as ChatMessage[] };
+  loadingPages.add(loading);
+  try {
+    return await run(
+      () => requireBridge().socialGetMessages(conversationId),
+      (page, s) =>
+        loading.said.reduce<Partial<SocialState>>(
+          (out, m) => ({ ...out, ...upsertMessage({ ...s, ...out }, m) }),
+          mergePage(s, conversationId, page, false)
+        )
+    );
+  } finally {
+    loadingPages.delete(loading);
+  }
+}
+
 const resync = oneAtATime(async () => {
   const at = generation;
   const open = activeConversationId();
@@ -131,7 +151,7 @@ const resync = oneAtATime(async () => {
   const [people, chats] = await Promise.all([
     readPeople(),
     readChats(),
-    open && inBackground(() => requireBridge().socialGetMessages(open), (page, s) => mergePage(s, open, page, false)),
+    open && readNewest(open, inBackground),
     presenceWanted() && readPresence(),
   ]);
   if (at !== generation || !people || !chats) return false;
@@ -327,10 +347,14 @@ function watchTyping(conversationId: string | null): void {
 }
 
 let typingTimer = 0;
-function stopTyping(): void {
-  window.clearTimeout(typingTimer);
-  typingTimer = 0;
-  if (Object.keys(social().typing).length) store.setState({ typing: {} });
+/** In that chat, or everywhere. */
+function stopTyping(conversationId?: string): void {
+  const typing = Object.fromEntries(Object.entries(social().typing).filter(([id]) => conversationId && id !== conversationId));
+  if (!Object.keys(typing).length) {
+    window.clearTimeout(typingTimer);
+    typingTimer = 0;
+  }
+  store.setState({ typing });
 }
 
 /** Opens the chat with a friend, making it the first time. */
@@ -358,11 +382,7 @@ async function chatWith(friendId: string, failed: (err: unknown) => void): Promi
 
 /** The newest messages of a chat. */
 export async function loadThread(conversationId: string): Promise<void> {
-  const ok = await byHand(
-    () => requireBridge().socialGetMessages(conversationId),
-    "Couldn't load the chat",
-    (page, s) => mergePage(s, conversationId, page, false)
-  );
+  const ok = await readNewest(conversationId, (ask, take) => byHand(ask, "Couldn't load the chat", take));
   if (ok) markReadIfReading();
 }
 
@@ -533,7 +553,10 @@ export async function declineRoomInvite(invite: RoomFriendInvite): Promise<void>
   await byHand(
     () => requireBridge().socialDeclineRoomInvite(invite.inviteId),
     "Couldn't decline the invite",
-    (_, s) => ({ roomInvites: s.roomInvites.filter((i) => i.inviteId !== invite.inviteId) })
+    (_, s) => {
+      readPeople.stale();
+      return { roomInvites: s.roomInvites.filter((i) => i.inviteId !== invite.inviteId) };
+    }
   );
 }
 
@@ -576,8 +599,9 @@ function received(e: SocialEvent): void {
     case "message": {
       const { conversationId, senderId } = e.message;
       const known = social().conversations.some((c) => c.id === conversationId);
+      for (const page of loadingPages) if (page.conversationId === conversationId) page.said.push(e.message);
       store.setState((s) => applyMessageEvent(s, e, myId(), isReading(conversationId)));
-      if (e.change === "new" && senderId !== myId()) stopTyping();
+      if (e.change === "new" && senderId !== myId()) stopTyping(conversationId);
       markReadIfReading();
       // A deleted one may have been unread.
       if (!known || e.change === "delete") void readChats();
@@ -603,7 +627,7 @@ function received(e: SocialEvent): void {
     case "typing":
       store.setState((s) => ({ typing: { ...s.typing, [e.conversationId]: Date.now() + TYPING_LASTS_MS } }));
       window.clearTimeout(typingTimer);
-      typingTimer = window.setTimeout(stopTyping, TYPING_LASTS_MS);
+      typingTimer = window.setTimeout(() => stopTyping(), TYPING_LASTS_MS);
   }
 }
 
@@ -630,7 +654,8 @@ export function listenForSocial(): () => void {
     if (now === account) return;
     account = now;
     forget();
-    // The chat that was open is the previous account's.
+    // The chat and the windows that were open are the previous account's.
+    useUI.setState({ shareDraft: null, addFriend: null });
     if (activeConversationId()) useUI.getState().replaceView({ name: "social" });
     if (mode !== "account") return;
     resumeSocial();
