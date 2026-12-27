@@ -258,7 +258,10 @@ async function socialAccount({ create }: { create: boolean }): Promise<social.So
 }
 
 /** Both goodbyes need the session, so they go before anything signs out; side by side, not to be slower. */
-const leaveRoomAndSocial = () => Promise.all([rooms.leaveRoom().catch(() => undefined), social.shutdown()]);
+async function leaveRoomAndSocial(): Promise<void> {
+  await Promise.all([rooms.leaveRoom().catch(() => undefined), social.shutdown()]);
+  rooms.forgetAccount(); // a room still being entered doesn't open after this
+}
 
 async function bringOldGoogleLibrary(): Promise<void> {
   const profile = auth.readProfile();
@@ -689,9 +692,9 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
           await roomsAuth.signOut();
           await google.signOut();
           driveCloud = null;
-          rooms.forgetAccount();
           await auth.signOut();
           // Only now: during that network logout a window could still bring the old account back.
+          rooms.forgetAccount();
           social.forgetAccount();
           stats.resetStats();
           await Promise.all([downloads.resetDownloads(), locallib.resetLocalLibrary(), spotify.forgetSpotify(), appleMusic.forgetAppleMusic()]);
@@ -1020,6 +1023,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         const info = await auth.signInGoogle();
         if (info.isNewAccount) {
           await auth.signOut();
+          rooms.forgetAccount();
           social.forgetAccount();
           throw new Error("No Ritmo account uses that Google account. Go back and choose Continue with Google.");
         }
@@ -1117,12 +1121,13 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         const name = normalizeDisplayName(textArg(params[0]) ?? "");
         const problem = name ? displayNameProblem(name) : null;
         if (problem) throw new Error(problem);
-        await social.shutdown();
+        await leaveRoomAndSocial();
         await transition.changeOwner("guest", false);
         downloaded.noteLibrary(null);
         sync.resetSyncState();
         stats.reloadStore();
         const info = await auth.continueAsGuest(name || undefined);
+        rooms.forgetAccount();
         social.forgetAccount();
         void callHost("host:reloadMain").catch(() => undefined);
         return info;
@@ -1180,9 +1185,9 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
           await google.signOut();
           driveCloud = null;
         }
-        rooms.forgetAccount();
         const info = await auth.signOut();
         // Only now: during that network logout a window could still bring the old account back.
+        rooms.forgetAccount();
         social.forgetAccount();
         await transition.changeOwner("guest", false);
         downloaded.noteLibrary(null);

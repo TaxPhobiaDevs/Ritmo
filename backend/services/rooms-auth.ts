@@ -75,10 +75,12 @@ function supabase(): SupabaseClient {
   client.auth.onAuthStateChange((event, next) => {
     if (event === "INITIAL_SESSION" && !next) return;
     if (!next && event !== "SIGNED_OUT") return;
+    const had = session;
     session = next;
     if (next) {
       void save();
-    } else if (event === "SIGNED_OUT") {
+    } else if (had) {
+      // Not for a saved session that turns out to have run out: a new sign-in is already on its way.
       onSignedOut();
     }
   });

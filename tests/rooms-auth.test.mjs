@@ -22,6 +22,7 @@ async function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ritmo-rooms-auth-"));
   const signIns = [];
   let reject = false;
+  let sessionDead = false;
   const sdk = () => {
     let listener = null;
     return {
@@ -36,6 +37,7 @@ async function fixture() {
           return { data: { session, user: session.user }, error: null };
         },
         async setSession({ access_token, refresh_token }) {
+          if (sessionDead) { listener?.("SIGNED_OUT", null); return { data: { session: null }, error: { message: "Invalid Refresh Token" } }; }
           const session = { access_token, refresh_token, expires_at: 4_000_000_000, user: { id: access_token.replace(/^a-/, "rooms-") } };
           listener?.("TOKEN_REFRESHED", session);
           return { data: { session }, error: null };
@@ -71,11 +73,13 @@ async function fixture() {
   const gauth = load(path.join(root, "backend", "services", "google-auth.ts"));
   const rooms = load(path.join(root, "backend", "services", "rooms-auth.ts"));
   const persist = load(path.join(root, "backend", "services", "persist.ts"));
+  const secrets = load(path.join(root, "backend", "services", "secrets.ts"));
   gauth.configureForTest({ endpoints: { auth: `${google.base}/o/oauth2/v2/auth`, token: `${google.base}/token` }, clientId: google.clientId, clientSecret: google.clientSecret });
   await gauth.signIn();
   return {
-    google, gauth, rooms, persist, signIns,
+    google, gauth, rooms, persist, secrets, signIns,
     reject(on) { reject = on; },
+    killSavedSession() { sessionDead = true; },
     async close() { gauth.forgetLocal(); await persist.drainWrites(); await google.close(); fs.rmSync(dir, { recursive: true, force: true }); },
   };
 }
@@ -120,5 +124,22 @@ test("when Ritmo's server refuses the Google sign-in, Rooms says so plainly", as
       await assert.rejects(h.rooms.roomsAccount("google:1001"), told);
     }
     assert.equal(h.persist.readData("rooms-auth"), null);
+  } finally { await h.close(); }
+});
+
+test("a saved session that has run out is replaced quietly: nobody signed out", async () => {
+  const h = await fixture();
+  try {
+    const { secrets } = h;
+    const dead = { owner: "google:1001", session: { access_token: "a-1001", refresh_token: "r-1001" } };
+    await h.persist.writeData("rooms-auth", { sealed: secrets.sealSecret(JSON.stringify(dead)) });
+    h.killSavedSession();
+    let signedOut = 0;
+    h.rooms.onRoomsAuthSignedOut(() => signedOut++);
+    assert.equal((await h.rooms.roomsAccount("google:1001")).userId, "rooms-1001");
+    assert.equal(h.signIns.length, 1, "signed in again");
+    assert.equal(signedOut, 0);
+    await h.rooms.signOut();
+    assert.equal(signedOut, 1, "a real sign-out is still told");
   } finally { await h.close(); }
 });

@@ -286,8 +286,9 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
   }
 
   /** Both goodbyes need the session, so they go before anything signs out; side by side, not to be slower. */
-  function leaveRoomAndSocial(s: BootedServices) {
-    return Promise.all([s.rooms.leaveRoom().catch(() => undefined), s.social.shutdown()]);
+  async function leaveRoomAndSocial(s: BootedServices): Promise<void> {
+    await Promise.all([s.rooms.leaveRoom().catch(() => undefined), s.social.shutdown()]);
+    s.rooms.forgetAccount(); // a room still being entered doesn't open after this
   }
 
   async function flushAndReload(s: BootedServices): Promise<void> {
@@ -687,7 +688,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         try {
           s.sync.stopWatching();
           driveCloud = null;
-          await s.social.shutdown();
+          await leaveRoomAndSocial(s);
           await s.roomsAuth.signOut().catch(() => undefined);
           await s.persist.resetAppData();
           await getPlatformRuntime().flushPendingWrites?.();
@@ -973,12 +974,13 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           const name = s.validators.normalizeDisplayName(textArg(params[0]) ?? "");
           const problem = name ? s.validators.displayNameProblem(name) : null;
           if (problem) throw new Error(problem);
-          await s.social.shutdown();
+          await leaveRoomAndSocial(s);
           await s.transition.changeOwner("guest", false);
           s.downloaded.noteLibrary(null);
           s.sync.resetSyncState();
           s.stats.reloadStore();
           const info = await s.auth.continueAsGuest(name || undefined);
+          s.rooms.forgetAccount();
           s.social.forgetAccount();
           emitEvent("auth:changed", info);
           return info;
@@ -1001,11 +1003,13 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         return s.auth.skipUsernameClaim(textArg(params[0]));
       case "auth:signUp": {
         const info = await s.auth.signUp(strArg(params[0]), strArg(params[1]), strArg(params[2]));
+        s.rooms.forgetAccount();
         s.social.forgetAccount();
         return info;
       }
       case "auth:signIn": {
         const info = await s.auth.signIn(strArg(params[0]), strArg(params[1]));
+        s.rooms.forgetAccount();
         s.social.forgetAccount();
         return info;
       }
@@ -1017,6 +1021,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           const info = await s.auth.signInGoogle();
           if (info.isNewAccount) {
             await s.auth.signOut();
+            s.rooms.forgetAccount();
             s.social.forgetAccount();
             throw new Error(
               "No Ritmo account uses that Google account. Go back and choose Continue with Google."
@@ -1178,9 +1183,9 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
             await s.google.signOut().catch(() => undefined);
           }
           driveCloud = null;
-          s.rooms.forgetAccount();
           const info = await s.auth.signOut();
           // Only now: during that network logout a window could still bring the old account back.
+          s.rooms.forgetAccount();
           s.social.forgetAccount();
           await s.transition.changeOwner("guest", false);
           s.downloaded.noteLibrary(null);

@@ -420,11 +420,13 @@ test("friends are shut down with the room, before anything signs out, and forgot
       assert.ok(at("shutdown start") < at("leave"), `${method}: the two run side by side`);
       assert.ok(at("room forget") > at("shutdown"), `${method}: the goodbye is waited for`);
       assert.ok(at("social forget") > at("shutdown"), `${method} forgets the account`);
+      assert.equal(h.log.at(-1).endsWith("forget") && h.log.at(-2).endsWith("forget"), true, `${method}: both are forgotten last, after any sign-out`);
       if (at("signOut") >= 0) assert.ok(at("shutdown") < at("signOut"), `${method}: the goodbye goes before the sign-out`);
     }
     h.log.length = 0;
     await h.invoke("auth:continueGuest");
     assert.ok(h.log.includes("shutdown"), "continuing as a guest shuts friends down");
+    assert.ok(h.log.includes("leave") && h.log.includes("room forget"), "and leaves the room");
     h.log.length = 0;
     await h.invoke("app:shutdown");
     assert.ok(h.log.includes("shutdown start"), "closing the app says goodbye");

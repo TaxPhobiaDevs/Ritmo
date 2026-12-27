@@ -31,6 +31,7 @@ import type {
 } from "../../src/types";
 
 const STASH = "room-stash";
+const ACCOUNT_CHANGED = "The account changed in the meantime.";
 const PING_MS = 30_000;
 /** The server takes up to 128 KB of queue (0004); this leaves room for how Postgres writes JSON out. */
 const QUEUE_BYTES = 120_000;
@@ -124,20 +125,26 @@ let resolveAccount: () => Promise<RoomsAccount> = async () => {
   return { client: c, userId: id };
 };
 let account: RoomsAccount | null = null;
+/** Goes up when the account is forgotten: whatever was asked for before that no longer counts. */
+let epoch = 0;
 
 export function bindRoomsAccount(resolve: () => Promise<RoomsAccount>): void {
   resolveAccount = resolve;
-  account = null;
+  forgetAccount();
 }
 
 /** The account changed (sign-in, sign-out, a move to Drive): the next room signs in again. */
 export function forgetAccount(): void {
+  epoch++;
   account = null;
 }
 
 async function signedIn(): Promise<RoomsAccount> {
-  if (!account) account = await resolveAccount();
-  return account;
+  if (account) return account;
+  const at = epoch;
+  const found = await resolveAccount();
+  if (at !== epoch) throw new Error(ACCOUNT_CHANGED);
+  return (account ??= found);
 }
 
 export function roomView(): RoomView {
@@ -154,7 +161,10 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 
 /** One of the room functions. Its own errors read as they are ("No room with that code"). */
 async function rpc(fn: string, args?: Record<string, unknown>): Promise<unknown> {
+  const at = epoch;
   const { data, error } = await (await signedIn()).client.rpc(fn, args);
+  // An answer for an account that is gone must not open its room under the next one.
+  if (at !== epoch) throw new Error(ACCOUNT_CHANGED);
   if (!error) return data;
   // The migration isn't on the server yet: PostgREST can't find the function.
   if (/schema cache|could not find the function|does not exist/i.test(error.message)) {
