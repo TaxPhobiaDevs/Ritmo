@@ -710,14 +710,18 @@ async function saveProfile(patch: ProfilePatch): Promise<boolean> {
   if (!before) return false;
   const mine = ++saves;
   const keys = Object.keys(patch) as (keyof ProfilePatch)[];
-  // A late answer must not land under another account.
+  // A late answer, or a save still waiting its turn, must not land under another account.
+  const same = (): boolean => useSocial.getState().profile?.userId === before.userId;
   const put = (change: Partial<SocialProfile>): void => {
     const now = useSocial.getState().profile;
-    if (now?.userId === before.userId) useSocial.setState({ profile: { ...now, ...change } });
+    if (now && same()) useSocial.setState({ profile: { ...now, ...change } });
   };
   for (const k of keys) onWay[k] = { newest: mine, kept: onWay[k] ? onWay[k].kept : before[k] };
   if (patch.handle === undefined) put(patch as Partial<SocialProfile>);
-  const ask = saving.then(() => requireBridge().socialUpdateProfile(patch));
+  const ask = saving.then(() => {
+    if (!same()) throw new Error("The account changed.");
+    return requireBridge().socialUpdateProfile(patch);
+  });
   saving = ask.catch(() => undefined);
   let ok = false;
   try {
@@ -727,7 +731,7 @@ async function saveProfile(patch: ProfilePatch): Promise<boolean> {
     // An older answer doesn't know the newer choices: take only what it was asked for.
     put(mine === saves ? answer : Object.fromEntries(keys.map((k) => [k, answer[k]])));
   } catch (err) {
-    useUI.getState().toast(ipcMessage(err, "Couldn't save it"), "error");
+    if (same()) useUI.getState().toast(ipcMessage(err, "Couldn't save it"), "error");
   }
   for (const k of keys) {
     if (onWay[k]?.newest !== mine) continue;

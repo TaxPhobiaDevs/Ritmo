@@ -482,6 +482,26 @@ test("two quick switches end on the last choice", async () => {
   }
 });
 
+test("a save still waiting its turn is not sent for the next account", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE, connection: "connected" }, true);
+  const h = await mount();
+  const waiting = [];
+  window.ritmo.socialUpdateProfile = (patch) => new Promise((resolve) => waiting.push(() => resolve({ ...PROFILE, ...patch })));
+  try {
+    const toggle = () => h.row("Allow Room invites").querySelector("[role=switch]");
+    await h.press(toggle());
+    await h.press(toggle());
+    const next = { ...PROFILE, userId: "someone-else" };
+    await act(async () => useSocial.setState({ profile: next }));
+    await act(async () => waiting.pop()());
+    assert.equal(waiting.length, 0);
+    assert.deepEqual(useSocial.getState().profile, next);
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
 test("typing a category's name shows all of it; nothing matching says so; Escape clears", async () => {
   const h = await mount();
   try {
