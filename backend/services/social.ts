@@ -80,6 +80,10 @@ let channel: RealtimeChannel | null = null;
 let listenGen = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let retryMs = 1000;
+/** Signing in to the server for this was allowed once: retries may too, until the account is forgotten. */
+let maySignIn = false;
+/** The latest connect's attempt. */
+let attempt: Promise<void> = Promise.resolve();
 
 /** The chat to hear typing from, also while its channel is closed. */
 let typingId: string | null = null;
@@ -113,7 +117,7 @@ async function signedIn(create: boolean): Promise<SocialAccount | null> {
       found: withTimeout(resolveAccount({ create }), RPC_TIMEOUT_MS, "sign-in")
         .catch((err) => {
           if (/need an account/i.test(message(err))) return null;
-          throw err;
+          throw message(err) === "sign-in timed out" ? new Error(NO_ANSWER) : err;
         })
         .finally(() => {
           if (signingIn === mine) signingIn = null;
@@ -138,6 +142,8 @@ async function rpc(fn: string, args?: Record<string, unknown>, timeoutMs = RPC_T
   // An answer for an account that is gone must not show up under the next one.
   if (at !== epoch) throw new Error(ACCOUNT_CHANGED);
   if (!error) return data;
+  // Postgres and PostgREST give a code; without one it's a failed connection or a proxy's error page.
+  if (!error.code) throw new Error(NO_ANSWER);
   // The migration isn't on the server yet: PostgREST can't find the function.
   if (/schema cache|could not find the function|does not exist/i.test(error.message)) throw new Error(NOT_SET_UP);
   throw new Error(error.message);
@@ -326,10 +332,10 @@ function stopRetry(): void {
 }
 
 /** Opens "user:<id>", or arranges for another try. Never rejects. */
-async function listen(create: boolean): Promise<void> {
+async function listen(): Promise<void> {
   const gen = ++listenGen;
   try {
-    const who = await signedIn(create);
+    const who = await signedIn(maySignIn);
     if (gen !== listenGen) return;
     if (!who) {
       setState("offline");
@@ -362,35 +368,39 @@ async function listen(create: boolean): Promise<void> {
         // Closed for good, or the client would also retry it on its own.
         channel = null;
         leave(who.client, ch);
-        reconnect(create);
+        reconnect();
       }
     });
   } catch (err) {
     if (gen !== listenGen) return;
     console.warn("[ritmo] social channel:", message(err));
-    reconnect(create);
+    reconnect();
   }
 }
 
-function reconnect(create: boolean): void {
+function reconnect(): void {
   setState("reconnecting");
   stopRetry();
   retryTimer = setTimeout(() => {
     retryTimer = null;
-    void listen(create);
+    void listen();
   }, retryMs);
   retryMs = Math.min(retryMs * 2, 30_000);
 }
 
 /**
- * Starts live updates, or tries again at once when they're waiting to. With `create` false nobody
- * is signed in to the server for it: without a saved sign-in this answers "offline".
+ * Starts live updates, or tries again at once when they're waiting to. Unless `create`
+ * was true at some point, nobody is signed in to the server for it: without a saved sign-in this
+ * answers "offline".
  */
 export async function connect(create: boolean): Promise<SocialConnectionState> {
+  maySignIn ||= create;
   if (!channel) {
     stopRetry();
     retryMs = 1000;
-    await listen(create);
+    attempt = listen();
+    // Overtaken by another connect: that one's result is the current state.
+    for (let mine; mine !== attempt; ) await (mine = attempt);
   }
   return connectionState;
 }
@@ -410,13 +420,15 @@ export function forgetAccount(): void {
   typedAt = 0;
   account = null;
   signingIn = null;
+  maySignIn = false;
   setState("offline");
 }
 
 /** Ritmo is closing, or signing out: friends see this person go offline, if the server answers in time. */
 export async function shutdown(): Promise<void> {
+  const at = epoch;
   if (account) await rpc("social_heartbeat", { p_online: false, p_track: null }, GOODBYE_MS).catch(() => undefined);
-  forgetAccount();
+  if (at === epoch) forgetAccount(); // or the next account is already here
 }
 
 /* ---------------- typing ---------------- */

@@ -33,11 +33,14 @@ export const handleProblem = (raw: string): string | null =>
 
 export const friendLink = (code: string): string => `ritmo://friend/${code}`;
 
-/** What to look up, out of what was typed, pasted or opened: a friend code or an @handle. */
+/** What to look up, out of what was typed, pasted or opened: a friend code or a handle (as @handle). */
 export function friendQueryIn(raw: string): string | null {
   const link = /^ritmo:\/\/friend\/([^/?#]+)\/?$/i.exec(raw.trim());
   const query = (link ? link[1] : raw).trim();
-  if (!query.startsWith("@")) return normalizeFriendCode(query);
+  if (!query.startsWith("@")) {
+    const code = normalizeFriendCode(query); // the server tries it as a handle too
+    if (code || link) return code;
+  }
   return handleProblem(query) ? null : `@${normalizeHandle(query)}`;
 }
 

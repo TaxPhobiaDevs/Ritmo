@@ -36,7 +36,10 @@ test("friendQueryIn", async () => {
   assert.equal(m.friendQueryIn("ritmo://friend/@Alice_99"), "@alice_99");
   assert.equal(m.friendQueryIn("k7m3 9p2x"), "K7M39P2X");
   assert.equal(m.friendQueryIn("@Alice_99"), "@alice_99");
-  for (const bad of ["https://x.com/friend/abc", "ritmo://friend/a/b", "ritmo://room/ABCDEF", "alice", "@a", ""])
+  assert.equal(m.friendQueryIn("alice"), "@alice");
+  assert.equal(m.friendQueryIn(" Alice_99 "), "@alice_99");
+  assert.equal(m.friendQueryIn("samantha"), "SAMANTHA", "reads as a code: the server tries it as a handle too");
+  for (const bad of ["https://x.com/friend/abc", "ritmo://friend/a/b", "ritmo://room/ABCDEF", "ritmo://friend/alice", "al ice", "a%", "@a", "a", ""])
     assert.equal(m.friendQueryIn(bad), null, bad);
 });
 

@@ -171,7 +171,7 @@ test("connect(false) without a saved sign-in stays offline and opens nothing", a
 test("connect(true) wins over a connect(false) still on its way", async () => {
   const h = await load();
   h.resolve = async ({ create }) => { await settle(); return create ? h.account : null; };
-  await Promise.all([h.social.connect(false), h.social.connect(true)]);
+  assert.deepEqual(await Promise.all([h.social.connect(false), h.social.connect(true)]), ["connecting", "connecting"]);
   assert.deepEqual(h.states(), ["connecting"]);
   assert.equal(h.server.channels.length, 1);
 });
@@ -223,6 +223,26 @@ test("no connection while signing in: tried again, still allowed to sign in", as
   await tick(1000);
   assert.deepEqual(h.asked, [true, true]);
   assert.equal(h.server.channels.length, 1);
+});
+
+test("connect(false) while connect(true) waits to retry: still allowed to sign in, until the account is forgotten", async () => {
+  const h = await load();
+  const warned = mock.method(console, "warn", () => undefined);
+  const offline = async ({ create }) => { if (create) throw new Error("fetch failed"); return null; };
+  h.resolve = offline;
+  assert.equal(await h.social.connect(true), "reconnecting");
+  assert.equal(await h.social.connect(false), "reconnecting", "back in the foreground, still no network");
+  assert.equal(live.size, 1);
+  h.resolve = async ({ create }) => (create ? h.account : null);
+  await tick(1000);
+  warned.mock.restore();
+  h.server.last(`user:${ME}`).status("SUBSCRIBED");
+  assert.equal(h.states().at(-1), "connected");
+  assert.deepEqual(h.asked, [true, true, true]);
+
+  h.social.forgetAccount();
+  assert.equal(await h.social.connect(false), "offline");
+  assert.equal(h.asked.at(-1), false);
 });
 
 test("typing: one chat at a time, at most one every 3 s, never one's own", async () => {
@@ -389,6 +409,22 @@ test("shutdown says goodbye, and resolves within 2 s even when the server never 
   assert.deepEqual([h.states().at(-1), live.size, h.server.open.length], ["offline", 0, 0]);
 });
 
+test("a late shutdown leaves the next account alone", async () => {
+  const h = await load();
+  await h.online();
+  h.server.answers.social_heartbeat = never;
+  const bye = h.social.shutdown();
+  await settle();
+  h.social.forgetAccount();
+  h.account = { client: h.server.client, userId: SAM };
+  await h.social.connect(true);
+  h.server.last(`user:${SAM}`).status("SUBSCRIBED");
+  await tick(1500);
+  await bye;
+  assert.equal(h.states().at(-1), "connected");
+  assert.deepEqual(h.server.open.map((c) => c.topic), [`user:${SAM}`]);
+});
+
 test("the account is resolved once for ten messages", async () => {
   const h = await load();
   h.server.answers.social_send_message = (a) => ({ data: message({ id: a.p_message_id, senderId: ME, body: a.p_body }), error: null });
@@ -494,16 +530,29 @@ test("each call reaches its function with checked arguments, and its answer is c
 
 test("errors: the server's own read as they are, the rest in plain words", async () => {
   const h = await load();
-  const fails = (msg) => { h.server.answers.social_open_dm = () => ({ data: null, error: { message: msg } }); };
-  fails("You can't message this person");
+  const fails = (msg, code) => { h.server.answers.social_open_dm = () => ({ data: null, error: { message: msg, code } }); };
+  const noAnswer = { message: "Ritmo's server didn't answer. Try again." };
+  fails("You can't message this person", "P0001");
   await assert.rejects(h.social.openDm(SAM), { message: "You can't message this person" });
-  fails("Could not find the function public.social_open_dm(p_friend) in the schema cache");
+  fails("Could not find the function public.social_open_dm(p_friend) in the schema cache", "PGRST202");
   await assert.rejects(h.social.openDm(SAM), { message: "Friends aren't set up on Ritmo's server yet." });
+  fails("TypeError: fetch failed", ""); // offline
+  await assert.rejects(h.social.openDm(SAM), noAnswer);
+  fails("<html>502 Bad Gateway</html>"); // a proxy's page
+  await assert.rejects(h.social.openDm(SAM), noAnswer);
   h.server.answers.social_open_dm = never;
-  const slow = assert.rejects(h.social.openDm(SAM), { message: "Ritmo's server didn't answer. Try again." });
+  const slow = assert.rejects(h.social.openDm(SAM), noAnswer);
   await settle();
   await tick(15_000);
   await slow;
+
+  const hung = await load();
+  hung.resolve = never;
+  const signIn = assert.rejects(hung.social.openDm(SAM), noAnswer);
+  await tick(15_000);
+  await signIn;
+  hung.resolve = async () => { throw new Error("Couldn't reach Ritmo's Rooms server."); };
+  await assert.rejects(hung.social.openDm(SAM), { message: "Couldn't reach Ritmo's Rooms server." });
 });
 
 test("the module has no node import, and brings no other service with it", async () => {
