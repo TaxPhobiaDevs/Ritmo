@@ -13,7 +13,7 @@
  * puts the queue back.
  */
 import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
-import { utf8ByteLength } from "../runtime/iso";
+import { utf8ByteLength, withTimeout } from "../runtime/iso";
 import * as persist from "./persist";
 import * as auth from "./supabase";
 import { clockOffset, MAX_ROOM_QUEUE, roomState, roomTrack, type ClockSample } from "../../src/lib/roomSync";
@@ -45,22 +45,6 @@ const CLOCK_RPC_TIMEOUT_MS = 1_500;
 const CLOCK_BUDGET_MS = 2_500;
 const REALTIME_AUTH_TIMEOUT_MS = 4_000;
 const CHANNEL_CLEANUP_TIMEOUT_MS = 2_500;
-
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
-    promise.then(
-      (val) => {
-        clearTimeout(timer);
-        resolve(val);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      }
-    );
-  });
-}
 
 /** Outgoing / incoming sliding-window rate limits for ephemeral broadcasts on `room-social:<id>`. */
 const OUT_LIMITS = {

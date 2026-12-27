@@ -61,7 +61,7 @@ export const cleanThumb = (raw: unknown): string =>
 /** Never less than the value's size as Postgres writes jsonb (a space after each ":" and ","). */
 const jsonBytes = (v: unknown): number => new TextEncoder().encode(JSON.stringify(v, null, 1)).length;
 
-const record = (v: unknown): Record<string, unknown> | null =>
+export const record = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 
 /** A song of this computer's: never sent, even when it has a YouTube id. */
