@@ -27,6 +27,7 @@ import { listenForDownloadProgress } from "./lib/downloads";
 import { listenForOpenedFiles } from "./lib/openedFiles";
 import { watchSpotify } from "./lib/spotify";
 import { listenForRooms } from "./lib/rooms";
+import { listenForSocial } from "./lib/social";
 import { listenForDiscordRpc } from "./lib/discordRpc";
 import { isLinux } from "./lib/platform";
 import { DiscordJoinModal } from "./components/DiscordJoinModal";
@@ -433,6 +434,7 @@ export default function App() {
   useEffect(() => listenForOpenedFiles(), []);
   useEffect(() => watchSpotify(), []);
   useEffect(() => listenForRooms(), []);
+  useEffect(() => listenForSocial(), []);
   useEffect(() => (isMobile ? undefined : listenForDiscordRpc()), []);
 
   // Native miniplayer bridge: push playback snapshots to the PiP window and

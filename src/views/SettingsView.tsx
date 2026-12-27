@@ -90,6 +90,7 @@ import { useLibrary } from "../stores/library";
 import { avatarSeed, dayText, shownName, useSession } from "../lib/session";
 import { setRoomAvatarPrivacy } from "../lib/rooms";
 import { reconnectDiscordRpc } from "../lib/discordRpc";
+import { resumeSocial } from "../lib/social";
 import { useDiscord } from "../stores/discord";
 import { Tooltip } from "../components/Tooltip";
 import { Badge, SegmentedControl } from "../components/primitives";
@@ -473,6 +474,7 @@ function AccountPane() {
       toast(done, "success");
     } catch (err) {
       toast(ipcMessage(err, "Sync failed"), "error");
+      resumeSocial(); // a sign-in given up on: friends were already told goodbye
     } finally {
       setBusy(false);
     }

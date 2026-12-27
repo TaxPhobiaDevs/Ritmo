@@ -13,6 +13,7 @@ import { FolderLock, Layers, Loader2, Music2, Zap } from "lucide-react";
 import { dayText, useSession } from "../lib/session";
 import { useLibrary } from "../stores/library";
 import { upgradeArtwork } from "../lib/artwork";
+import { resumeSocial } from "../lib/social";
 import { ipcMessage } from "../lib/spotify";
 import { GoogleG } from "./GoogleMark";
 import { DitherGlow } from "./DitherGlow";
@@ -110,6 +111,7 @@ export function MoveToDrive({ onClose }: { onClose: () => void }) {
       }
       setError(moveError(err));
       setWaiting(false);
+      resumeSocial(); // friends were told goodbye before the sign-in opened
     }
   };
 

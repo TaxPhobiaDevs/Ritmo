@@ -483,6 +483,13 @@ test("Google wanting a fresh sign-in: the card says sync is paused and offers to
     const titles = h.$$(".st-row-title").map((t) => t.textContent);
     assert.ok(titles.includes("Sign in to Google again"));
     assert.ok(!titles.includes("Google Drive sync"));
+    // Given up on: the account is still here, and main told its friends goodbye before the window opened.
+    const connects = [];
+    window.ritmo.socialConnect = async (create) => { connects.push(create); return "offline"; };
+    window.ritmo.authSignInDrive = async () => { throw new Error("Sign-in cancelled."); };
+    await h.press(h.$$(".st-btn").find((b) => b.textContent.trim() === "Sign in"));
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    assert.deepEqual(connects, [false], "friends are connected again, without a sign-in of their own");
   } finally {
     await h.close();
   }
@@ -495,8 +502,10 @@ test("the move card shows main's own words, without Electron's wrapper or the er
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   let attempts = 0;
   let closed = 0;
+  const connects = [];
   window.ritmo = {
     ...globalThis.ritmo,
+    socialConnect: async (create) => { connects.push(create); return "offline"; },
     authMoveToDrive: async () => {
       attempts++;
       throw new Error("Error invoking remote method 'auth:moveToDrive': GoogleAuthError: Google sign-in isn't set up in this build of Ritmo.");
@@ -510,6 +519,7 @@ test("the move card shows main's own words, without Electron's wrapper or the er
     assert.match(document.getElementById("mv-lede").textContent, /retiring usernames and passwords/);
     await act(async () => { button("Continue with Google").click(); await new Promise((r) => setTimeout(r, 10)); });
     assert.equal(attempts, 1);
+    assert.deepEqual(connects, [false], "friends, told goodbye before the sign-in, are connected again");
     assert.equal(document.querySelector("[role=alert]")?.textContent, "Google sign-in isn't set up in this build of Ritmo.");
     assert.equal(button("Continue with Google").disabled, false, "it can be tried again");
     await act(async () => button("Not now").click());
