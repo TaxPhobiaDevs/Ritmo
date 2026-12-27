@@ -64,9 +64,12 @@ const jsonBytes = (v: unknown): number => new TextEncoder().encode(JSON.stringif
 const record = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 
+/** A song of this computer's: never sent, even when it has a YouTube id. */
+const isLocal = (id: unknown, localPath: unknown): boolean => (typeof id === "string" && id.startsWith("local:")) || !!localPath;
+
 export function socialTrack(raw: unknown): Track | null {
   const o = record(raw);
-  if (!o) return null;
+  if (!o || isLocal(o.id, o.localPath)) return null;
   const clean = Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "string" ? wellFormed(v) : v]));
   const base = roomTrack(clean);
   if (!base) return null;
@@ -81,7 +84,7 @@ export function snapshotTracks(tracks: readonly Track[]): { tracks: Track[]; ski
   let overLimit = 0;
   let bytes = 2;
   for (const t of tracks) {
-    if (t.id.startsWith("local:")) {
+    if (isLocal(t.id, t.localPath)) {
       skippedLocal++;
       continue;
     }

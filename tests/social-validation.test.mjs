@@ -59,8 +59,10 @@ test("cleanThumb", async () => {
 test("socialTrack", async () => {
   const m = await mod;
   assert.equal(m.socialTrack({ ...song(), id: "local:x" }), null);
-  const t = m.socialTrack(song(1, { localPath: "C:/a.mp3", addedBy: { userId: UUID, name: "Bo" }, episode: true, title: "a\u0000b\ud800", thumb: "https://evil.example/p" }));
-  assert.equal("localPath" in t || "addedBy" in t, false);
+  const t = m.socialTrack(song(1, { addedBy: { userId: UUID, name: "Bo" }, episode: true, title: "a\u0000b\ud800", thumb: "https://evil.example/p" }));
+  assert.equal("addedBy" in t, false);
+  assert.equal(m.socialTrack(song(1, { localPath: "C:/a.mp3" })), null);
+  assert.equal(m.parseAttachment({ kind: "track", track: song(1, { localPath: "C:/a.mp3" }) }), null);
   assert.equal(t.episode, true);
   assert.equal(t.title, "ab\ufffd");
   assert.equal(t.thumb, "");
@@ -75,6 +77,8 @@ test("snapshotTracks", async () => {
   const locals = Array.from({ length: 3 }, (_, i) => ({ ...song(), id: `local:${i}` }));
   const r = m.snapshotTracks([...locals, ...songs]);
   assert.deepEqual([r.tracks.length, r.skippedLocal, r.overLimit], [500, 3, 100]);
+  const downloaded = m.snapshotTracks([song(1, { localPath: "C:/a.mp3" }), song(2)]);
+  assert.deepEqual([downloaded.tracks.map((s) => s.id), downloaded.skippedLocal], [[song(2).id], 1]);
   // Long titles hit the server's 262144 bytes before 500 songs.
   const big = m.snapshotTracks(songs.slice(0, 500).map((s) => ({ ...s, title: "界".repeat(300) })));
   assert.ok(big.tracks.length < 500);
