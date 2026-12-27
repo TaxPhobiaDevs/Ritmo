@@ -104,24 +104,26 @@ export function PodcastView({ id }: { id: string }) {
           </h1>
           {page.author && <div className="text-[14px] text-ink-hi/75 mt-1">{page.author}</div>}
           {page.description && <p className="text-[13px] text-ink-dim mt-3 line-clamp-3 max-w-2xl">{page.description}</p>}
-          {latest && (
-            <button
-              onClick={() => usePlayer.getState().playQueue([latest], 0)}
-              className="mt-4 inline-flex items-center gap-2 h-10 px-5 rounded-full bg-primary text-on-primary text-[14px] font-semibold hover:brightness-110 transition-all active:scale-[0.98]"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              Play latest episode
-            </button>
-          )}
-          {share && (
-            <button
-              onClick={() => useUI.getState().openShare(share)}
-              className={`mt-4 ${latest ? "ml-2" : ""} inline-flex items-center gap-2 h-11 px-5 rounded-full border border-[var(--border-subtle)] bg-ink-hi/[0.07] text-ink-hi text-[14px] font-semibold hover:bg-ink-hi/[0.13] transition-all active:scale-[0.98]`}
-            >
-              <Send className="w-4 h-4" />
-              Send to friend
-            </button>
-          )}
+          <div className="mt-4 flex flex-wrap gap-2 empty:hidden">
+            {latest && (
+              <button
+                onClick={() => usePlayer.getState().playQueue([latest], 0)}
+                className="inline-flex items-center gap-2 h-11 px-5 rounded-full bg-primary text-on-primary text-[14px] font-semibold hover:brightness-110 transition-all active:scale-[0.98]"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Play latest episode
+              </button>
+            )}
+            {share && (
+              <button
+                onClick={() => useUI.getState().openShare(share)}
+                className="inline-flex items-center gap-2 h-11 px-5 rounded-full border border-[var(--border-subtle)] bg-ink-hi/[0.07] text-ink-hi text-[14px] font-semibold hover:bg-ink-hi/[0.13] transition-all active:scale-[0.98]"
+              >
+                <Send className="w-4 h-4" />
+                Send to friend
+              </button>
+            )}
+          </div>
         </div>
       </header>
       <section>

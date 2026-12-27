@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { Badge, Btn, IconBtn, Input, Switch } from "./primitives";
 import { RoomAvatar } from "./RoomAvatar";
+import { InRoomFriendAction } from "./social/InRoomFriendAction";
 import { RoomInviteModal } from "./RoomInviteModal";
 import { RoomPermissionsPopover } from "./RoomPermissionsPopover";
 import {
@@ -373,6 +374,7 @@ function InRoom({ view }: { view: RoomView }) {
                   </span>
                   <span className="block text-[11px] text-ink-faint truncate">{memberRoleLabel(m, s, away)}</span>
                 </span>
+                {!me && <InRoomFriendAction userId={m.userId} name={m.name} />}
                 {iHost && !me && (
                   <Tooltip label={`Manage permissions for ${m.name}`}>
                     <IconBtn

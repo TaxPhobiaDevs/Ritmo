@@ -63,7 +63,11 @@ function Picker({ draft }: { draft: ShareDraft }) {
       useUI.getState().toast(only ? `Sent to ${only.displayName}` : `Sent to ${result.sent.length} friends`);
       if (useUI.getState().shareDraft === draft) close();
     } else {
-      setStatus(`Sent to ${result.sent.length}. ${result.failed.length} didn't go through, press Send to try again`);
+      setStatus(
+        result.sent.length
+          ? `Sent to ${result.sent.length}. ${result.failed.length} didn't go through, press Send to try again`
+          : "Nothing was sent, press Send to try again"
+      );
     }
   };
 

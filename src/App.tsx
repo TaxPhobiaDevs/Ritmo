@@ -35,6 +35,8 @@ import { listenForDiscordRpc } from "./lib/discordRpc";
 import { isLinux } from "./lib/platform";
 import { DiscordJoinModal } from "./components/DiscordJoinModal";
 import { DiscordJoinRequestBanner } from "./components/DiscordJoinRequestBanner";
+import { NoticeStack } from "./components/NoticeStack";
+import { SocialInviteBanner } from "./components/social/SocialInviteBanner";
 import { FileDropOverlay } from "./components/FileDropOverlay";
 import { LYRICS_NUDGE_STEP, useLyricsNudge } from "./lib/lyricsOffset";
 import { watchMenuCommands } from "./lib/menuCommands";
@@ -746,7 +748,10 @@ export default function App() {
       <PlaylistPicker />
       <ContextMenu />
       <FileDropOverlay />
-      <DiscordJoinRequestBanner />
+      <NoticeStack>
+        <DiscordJoinRequestBanner />
+        <SocialInviteBanner />
+      </NoticeStack>
       <DiscordJoinModal />
       <AddFriendModal />
       <ShareToFriendModal />

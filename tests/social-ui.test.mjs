@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
@@ -46,6 +47,12 @@ const { outputFiles } = await build({
       `export { useLibrary } from "./src/stores/library";`,
       `export { useRoom } from "./src/stores/room";`,
       `export { openChat } from "./src/lib/social";`,
+      `export { NoticeStack } from "./src/components/NoticeStack";`,
+      `export { SocialInviteBanner } from "./src/components/social/SocialInviteBanner";`,
+      `export { InRoomFriendAction } from "./src/components/social/InRoomFriendAction";`,
+      `export { DiscordJoinRequestBanner } from "./src/components/DiscordJoinRequestBanner";`,
+      `export { RoomInviteModal } from "./src/components/RoomInviteModal";`,
+      `export { useDiscord } from "./src/stores/discord";`,
       `export { ShareToFriendModal } from "./src/components/social/ShareToFriendModal";`,
       `export { trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft } from "./src/lib/trackActions";`,
     ].join("\n"),
@@ -58,7 +65,7 @@ const { outputFiles } = await build({
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, useRoom, openChat, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft } = module.exports;
+const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, useRoom, openChat, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft, NoticeStack, SocialInviteBanner, InRoomFriendAction, DiscordJoinRequestBanner, RoomInviteModal, useDiscord } = module.exports;
 
 const SAM = { userId: "sam", displayName: "Sam", handle: "sam", avatarUrl: null };
 const profile = { userId: "me", displayName: "Me", handle: null, avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: null, showOnline: true, shareListening: true, allowRoomInvites: true };
@@ -366,6 +373,11 @@ test("songs of this computer are counted out loud", async () => {
     await h.run(() => useUI.getState().openShare(playlistDraft("Mix", [...locals, track, { ...track, id: "aaaaaaaaaaa" }])));
     assert.ok(h.text().includes("2 songs"));
     assert.ok(h.text().includes("3 songs on this computer can't be sent"));
+    await h.press(boxes(h)[0]);
+    await h.press(h.button("Send"));
+    const sentTracks = calls.find(([n]) => n === "socialCreateSharedPlaylist")[2];
+    assert.equal(sentTracks.filter((t) => !t.id.startsWith("local:")).length, 2);
+    assert.equal(calls.filter(([n]) => n === "socialSendMessage").length, 1);
   } finally {
     await h.close();
   }
@@ -596,6 +608,127 @@ test("a friend's row is read with the status, not only Message", async () => {
     await h.press(h.$$('[role="tab"]').find((b) => b.textContent.startsWith("Friends")));
     const row = h.$$("button").find((b) => b.textContent.startsWith("Message "));
     assert.ok(row && !row.hasAttribute("aria-label") && row.textContent.includes("@sam"));
+  } finally {
+    await h.close();
+  }
+});
+
+const roomInvite = (id, ms, code = "ABC234") => ({ inviteId: id, inviter: SAM, roomCode: code, roomTitle: `Room ${id}`, locked: true, expiresAtMs: Date.now() + ms });
+const member = (userId, name) => ({ userId, name, role: "listener", avatarUrl: null, lastSeenMs: Date.now() });
+const inARoom = (patch = {}, me = "me") => ({ view: { me, state: { code: "ZZZ999", title: "Here", hostId: "host", locked: false, maxMembers: 10, members: [member("host", "Host"), member("me", "Me")], ...patch } } });
+const noRoom = () => useRoom.setState({ view: { me: null, state: null } });
+
+test("both banners sit inside one stack, and App puts them there", async () => {
+  const h = await mount(React.createElement(NoticeStack, null, React.createElement(DiscordJoinRequestBanner), React.createElement(SocialInviteBanner)), { social: { roomInvites: [roomInvite("a", 60_000)] } });
+  try {
+    await h.run(() => {
+      useRoom.setState(inARoom());
+      useDiscord.setState({ joinRequests: [{ userId: "d", username: "dee", displayName: "Dee", avatarUrl: null, receivedAt: Date.now() }] });
+    });
+    const stack = document.querySelector("#root > .z-banner");
+    assert.equal(stack.querySelectorAll(":scope > [role=status]").length, 2);
+    assert.equal(document.querySelectorAll(".z-banner").length, 1);
+    const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+    assert.match(app, /<NoticeStack>\s*<DiscordJoinRequestBanner \/>\s*<SocialInviteBanner \/>\s*<\/NoticeStack>/);
+  } finally {
+    useDiscord.setState({ joinRequests: [] });
+    noRoom();
+    await h.close();
+  }
+});
+
+test("the newest invite shows first, and one disappears when its time passes", async () => {
+  noRoom();
+  const h = await mount(React.createElement(SocialInviteBanner), { social: { roomInvites: [roomInvite("old", 60), roomInvite("new", 60_000)] } });
+  try {
+    assert.ok(h.text().includes("Room new"));
+    assert.ok(h.text().includes("1/2"));
+    await act(() => new Promise((r) => setTimeout(r, 140)));
+    assert.ok(!h.text().includes("1/2"));
+    await h.run(() => useSocial.setState({ roomInvites: [roomInvite("gone", -1)] }));
+    assert.equal(h.text(), "");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Join joins the room and nothing else; from another room it asks first", async () => {
+  noRoom();
+  const h = await mount(React.createElement(SocialInviteBanner), { social: { roomInvites: [roomInvite("a", 60_000)] }, replies: { roomJoin: () => { throw new Error("full"); } } });
+  try {
+    await h.press(h.button("Join"));
+    assert.deepEqual(calls.filter(([n]) => n === "roomJoin"), [["roomJoin", "ABC234"]]);
+    assert.equal(calls.filter(([n]) => n.startsWith("social")).length, 0);
+    await h.run(() => useRoom.setState(inARoom()));
+    calls = [];
+    await h.press(h.button("Join"));
+    assert.equal(calls.length, 0);
+    assert.equal(useUI.getState().dialog.title, "Join room ABC234?");
+  } finally {
+    useUI.setState({ dialog: null });
+    noRoom();
+    await h.close();
+  }
+});
+
+test("friends are invited from the room's invite window, those inside are not listed", async () => {
+  const friends = ["sam", "ann", "host"].map((id) => ({ ...SAM, userId: id, displayName: id, sinceMs: 0 }));
+  const h = await mount(React.createElement(RoomInviteModal, { open: true, code: "ZZZ999", locked: false, onClose: () => {} }), {
+    social: { friends },
+    replies: { socialFriendsPresence: [{ userId: "sam", status: "online" }], socialInviteToRoom: message({ id: "inv", conversationId: "c1", senderId: "me" }) },
+  });
+  try {
+    await h.run(() => useRoom.setState(inARoom()));
+    const invites = () => h.$$("button").filter((b) => b.textContent === "Invite");
+    assert.deepEqual(invites().map((b) => b.getAttribute("aria-label")), ["Invite sam", "Invite ann"], "online first");
+    await h.press(invites()[0]);
+    assert.deepEqual(calls.find(([n]) => n === "socialInviteToRoom"), ["socialInviteToRoom", "sam"]);
+    assert.ok(h.button("Invited sam"));
+  } finally {
+    noRoom();
+    await h.close();
+  }
+});
+
+test("in a locked room only the host can invite", async () => {
+  const friends = [{ ...SAM, sinceMs: 0 }];
+  for (const [me, words, disabled] of [["me", "Only the host can invite people.", true], ["host", "Friends you invite here can still get in.", false]]) {
+    const h = await mount(React.createElement(RoomInviteModal, { open: true, code: "ZZZ999", locked: true, onClose: () => {} }), { social: { friends } });
+    try {
+      await h.run(() => useRoom.setState(inARoom({ locked: true, members: [member("host", "Host")] }, me)));
+      assert.ok(h.text().includes(`The room is locked. ${words}`));
+      assert.equal(h.button("Invite Sam").disabled, disabled);
+    } finally {
+      noRoom();
+      await h.close();
+    }
+  }
+});
+
+test("a member row shows the action for the relation, and presence doesn't redraw it", async () => {
+  const sam = { ...SAM, sinceMs: 0, createdAtMs: 0 };
+  let renders = 0;
+  const h = await mount(
+    React.createElement(React.Profiler, { id: "row", onRender: () => renders++ }, React.createElement(InRoomFriendAction, { userId: "sam", name: "Sam" }))
+  );
+  try {
+    assert.ok(h.button("Add Sam as a friend"));
+    await h.press(h.button("Add Sam as a friend"));
+    assert.deepEqual(calls.find(([n]) => n === "socialSendFriendRequest"), ["socialSendFriendRequest", "sam"]);
+    await h.run(() => useSocial.setState({ outgoing: [sam] }));
+    assert.ok(h.button("Friend request to Sam sent").disabled);
+    await h.run(() => useSocial.setState({ outgoing: [], incoming: [sam] }));
+    await h.press(h.button("Accept Sam's friend request"));
+    assert.deepEqual(calls.find(([n]) => n === "socialRespondFriendRequest"), ["socialRespondFriendRequest", "sam", true]);
+    await h.run(() => useSocial.setState({ incoming: [], friends: [sam] }));
+    assert.ok(h.button("Message Sam"));
+    const before = renders;
+    await h.run(() => useSocial.setState({ presence: { sam: { userId: "sam", status: "online" } }, typing: { c: 1 } }));
+    assert.equal(renders, before);
+    await h.run(() => useSocial.setState({ friends: [], blocked: [sam] }));
+    assert.equal(h.$$("button").length, 0);
+    await h.run(() => useSocial.setState({ blocked: [], ready: false }));
+    assert.equal(h.$$("button").length, 0);
   } finally {
     await h.close();
   }

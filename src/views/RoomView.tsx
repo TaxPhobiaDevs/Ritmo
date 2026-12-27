@@ -46,6 +46,7 @@ import {
   TrackRow,
 } from "../components/primitives";
 import { RoomAvatar } from "../components/RoomAvatar";
+import { InRoomFriendAction } from "../components/social/InRoomFriendAction";
 import { RoomEphemeralChat } from "../components/RoomEphemeralChat";
 import { RoomInviteModal } from "../components/RoomInviteModal";
 import { RoomPermissionsPopover } from "../components/RoomPermissionsPopover";
@@ -804,6 +805,7 @@ function ActiveRoomView({ view }: { view: RoomViewData }) {
               </div>
               <div className="text-[11px] text-ink-faint truncate">{memberRoleLabel(m, s, away)}</div>
             </div>
+            {!isMe && <InRoomFriendAction userId={m.userId} name={m.name} />}
             {iHost && !isMe && (
               <Tooltip label={`Manage permissions for ${m.name}`}>
                 <IconBtn
