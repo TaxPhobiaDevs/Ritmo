@@ -13,6 +13,7 @@ import * as nodeCrypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { fakeRealtime, logoutGate } from "./helpers/social-sdk.mjs";
 
 import { sha1Hex, sha256Hex, sha256Base64Url, hmacSha1, hmacSha256, randomBytes, randomUuid } from "../.test-build/iso-crypto.mjs";
 import { aesGcmOpen, aesGcmSeal } from "../.test-build/iso-aes-gcm.mjs";
@@ -1210,3 +1211,133 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
     globalThis.fetch = origFetch;
   }
 });
+
+async function socialHost() {
+  const built = await build({
+    entryPoints: [fileURLToPath(new URL("../backend/runtime/ios-backend.ts", import.meta.url))],
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    write: false,
+    logLevel: "silent",
+    define: { __RITMO_SUPABASE_URL__: '"https://mock-proj.supabase.co"', __RITMO_SUPABASE_KEY__: '"sb_publishable_mock_key"' },
+    plugins: [{
+      name: "fake-server",
+      setup(b) {
+        b.onResolve({ filter: /^@supabase\/supabase-js$|\/rooms-auth$/ }, (args) => ({ path: args.path, namespace: "fake" }));
+        b.onLoad({ filter: /.*/, namespace: "fake" }, (args) => ({
+          contents: args.path.startsWith("@")
+            ? "export const createClient = () => globalThis.__FAKE_SUPABASE__;"
+            : `export const onRoomsAuthSignedOut = (fn) => { globalThis.__ROOMS_SIGNED_OUT__ = fn; };
+               export const signOut = async () => {};
+               export const currentRoomsAccount = async () => null;
+               export const roomsAccount = currentRoomsAccount;`,
+        }));
+      },
+    }],
+  });
+  // A query of its own per host, so each test gets fresh service modules.
+  const url = `data:text/javascript;base64,${Buffer.from(`${built.outputFiles[0].text}\n//${Math.random()}`).toString("base64")}`;
+  const { createIosBackendHost } = await import(url);
+
+  const realtime = fakeRealtime();
+  const h = { realtime, emitted: [], user: "A", logout: null, reset: null };
+  let authChanged;
+  const signedIn = async () => {
+    const session = { access_token: "test", refresh_token: "test", user: { id: h.user }, expires_at: 4_000_000_000 };
+    authChanged?.("SIGNED_IN", session);
+    return { data: { session, user: session.user }, error: null };
+  };
+  globalThis.__FAKE_SUPABASE__ = {
+    ...realtime,
+    auth: {
+      onAuthStateChange(fn) { authChanged = fn; },
+      signInWithPassword: signedIn,
+      signUp: signedIn,
+      async signOut() {
+        h.logout?.arrive();
+        await h.logout?.released;
+        authChanged?.("SIGNED_OUT", null);
+        return { error: null };
+      },
+    },
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+      insert: async () => ({ error: null }),
+      upsert: async () => ({ error: null }),
+    }),
+  };
+  const host = createIosBackendHost({
+    invoke: async (cmd) => {
+      if (cmd === "mobile_runtime_init") {
+        return { paths: { userData: "/data", appData: "/data", downloads: "/data/dl", music: "/data/music", appPath: "" }, masterKeyHex: "55".repeat(32) };
+      }
+      if (cmd === "mobile_store_reset") {
+        h.reset?.arrive();
+        await h.reset?.released;
+      }
+      return cmd === "mobile_store_snapshot" ? {} : null;
+    },
+    emitEvent: (name, payload) => h.emitted.push([name, payload]),
+    target: "ios",
+  });
+  h.call = (method, ...args) => host.dispatch(method, args);
+  return h;
+}
+
+const settled = () => new Promise((r) => setTimeout(r, 20));
+
+/** After the change, the channel of the old account is gone and says nothing to the page. */
+function assertForgotten(h, channel) {
+  h.emitted.length = 0;
+  channel?.emit("state_changed", {});
+  assert.deepEqual(h.emitted, []);
+  assert.equal(h.realtime.open.has("user:A"), false);
+}
+
+test("mobile binds friends and chat: an account to run as, events to the page, and Rooms' sign-out", async () => {
+  const h = await socialHost();
+  await h.call("auth:signIn", "alice", "password");
+  assert.notEqual(await h.call("social:connect", false), "offline");
+  await settled();
+  h.emitted.length = 0;
+  h.realtime.open.get("user:A").emit("state_changed", {});
+  assert.deepEqual(h.emitted, [["social:event", { kind: "state_changed" }]]);
+  globalThis.__ROOMS_SIGNED_OUT__();
+  await settled();
+  assert.equal(h.realtime.open.size, 0);
+});
+
+for (const [method, held] of [["auth:signOut", "logout"], ["app:resetData", "reset"]]) {
+  test(`mobile: a window coming back during ${method} leaves nothing of the old account behind`, async () => {
+    const h = await socialHost();
+    await h.call("auth:signIn", "alice", "password");
+    await h.call("social:connect", true);
+    const gate = (h[held] = logoutGate());
+    const leaving = h.call(method);
+    await gate.reached;
+    await h.call("social:connect", false);
+    await settled();
+    const channel = h.realtime.open.get("user:A");
+    gate.release();
+    await leaving;
+    assert.equal(await h.call("social:connect", false), "offline");
+    assertForgotten(h, channel);
+  });
+}
+
+for (const method of ["auth:signIn", "auth:signUp"]) {
+  test(`mobile: ${method} as B after A leaves nothing of A`, async () => {
+    const h = await socialHost();
+    await h.call("auth:signIn", "alice", "password");
+    await h.call("social:connect", true);
+    await settled();
+    const channel = h.realtime.open.get("user:A");
+    h.user = "B";
+    await h.call(method, "bob", "valid-password-123", "Bob");
+    await settled();
+    assertForgotten(h, channel);
+    await h.call("social:connect", true);
+    assert.deepEqual([...h.realtime.open.keys()], ["user:B"]);
+  });
+}

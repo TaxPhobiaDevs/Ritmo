@@ -146,7 +146,7 @@ const keyring = (key) => ({
 function computer(google, server, label, { key, from } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ritmo-drive-sync-${label}-`));
   if (from) fs.cpSync(from, dir, { recursive: true });
-  const handlers = new Map(), modules = new Map(), events = [], spotify = [];
+  const handlers = new Map(), modules = new Map(), events = [], spotify = [], social = [];
   let account = "alice";
   const host = {
     hostApp: { getPath: () => dir, isPackaged: true },
@@ -184,7 +184,7 @@ function computer(google, server, label, { key, from } = {}) {
             moveSpotify: async (from, to) => { spotify.push(`${from}→${to}`); },
           };
           if (name === "./services/apple-music") return { forgetAppleMusic: async () => {}, moveAppleMusic: async () => {} };
-          if (name === "./services/social") return { bindSocialAccount() {}, onSocialEvent() {}, forgetAccount() {}, shutdown: async () => {} };
+          if (name === "./services/social") return { bindSocialAccount() {}, onSocialEvent() {}, forgetAccount() { social.push("forget"); }, shutdown: async () => { social.push("shutdown"); } };
           if (name === "./services/rooms") return { onRoomChange() {}, onRoomEphemeral() {}, forgetAccount() {}, bindRoomsAccount() {}, leaveRoom: async () => ({}), roomView: () => ({ state: null }), recover: async () => {} };
           return {};
         }
@@ -211,7 +211,7 @@ function computer(google, server, label, { key, from } = {}) {
   sync.bindRestoredNotifier((stores) => events.push([...stores]));
   const invoke = (name, ...args) => main.dispatch(name, args);
   return {
-    dir, disk, auth, sync, transition, gauth, roomsAuth, main, events, spotify, invoke,
+    dir, disk, auth, sync, transition, gauth, roomsAuth, main, events, spotify, social, invoke,
     as(next) { account = next; },
     async write(store, value) { await invoke("data:write", store, value, await invoke("data:scope")); },
     async read(store) { return invoke("data:read", store, await invoke("data:scope")); },
@@ -240,7 +240,9 @@ test("a new Google account: the guest's library becomes its own, in its Drive", 
     const pc = w.computer("pc");
     await pc.invoke("auth:continueGuest", "Al");
     await pc.write("library", library("guest-song"));
+    pc.social.length = 0;
     const info = await pc.invoke("auth:signInDrive");
+    assert.deepEqual(pc.social, ["shutdown", "forget"], "friends are shut down and forgotten");
     assert.equal(info.kind, "drive");
     assert.equal(info.userId, "google:1001");
     assert.equal(info.email, "alice@example.com");
@@ -302,7 +304,9 @@ test("moving a Ritmo account: the library goes to Drive, then the server copy go
     assert.ok(pc.auth.sessionInfo().moveBy, "an open account says until when it can move");
     await pc.write("library", library("old", "older", "new-here"));
     const ownerBefore = pc.transition.currentOwner();
+    pc.social.length = 0;
     const info = await pc.invoke("auth:moveToDrive");
+    assert.deepEqual(pc.social, ["shutdown", "forget"], "friends are shut down and forgotten");
     assert.equal(info.kind, "drive");
     assert.equal(pc.auth.readProfile().legacyUserId, "legacy-alice");
     assert.equal(pc.transition.currentOwner(), "google:1001");

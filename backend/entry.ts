@@ -690,8 +690,9 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
           await google.signOut();
           driveCloud = null;
           rooms.forgetAccount();
-          social.forgetAccount();
           await auth.signOut();
+          // Only now: during that network logout a window could still bring the old account back.
+          social.forgetAccount();
           stats.resetStats();
           await Promise.all([downloads.resetDownloads(), locallib.resetLocalLibrary(), spotify.forgetSpotify(), appleMusic.forgetAppleMusic()]);
           await persist.resetAppData();
@@ -1019,6 +1020,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         const info = await auth.signInGoogle();
         if (info.isNewAccount) {
           await auth.signOut();
+          social.forgetAccount();
           throw new Error("No Ritmo account uses that Google account. Go back and choose Continue with Google.");
         }
         return info;
@@ -1121,6 +1123,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         sync.resetSyncState();
         stats.reloadStore();
         const info = await auth.continueAsGuest(name || undefined);
+        social.forgetAccount();
         void callHost("host:reloadMain").catch(() => undefined);
         return info;
       });
@@ -1178,8 +1181,9 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
           driveCloud = null;
         }
         rooms.forgetAccount();
-        social.forgetAccount();
         const info = await auth.signOut();
+        // Only now: during that network logout a window could still bring the old account back.
+        social.forgetAccount();
         await transition.changeOwner("guest", false);
         downloaded.noteLibrary(null);
         sync.resetSyncState();

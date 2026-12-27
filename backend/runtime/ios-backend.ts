@@ -979,6 +979,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           s.sync.resetSyncState();
           s.stats.reloadStore();
           const info = await s.auth.continueAsGuest(name || undefined);
+          s.social.forgetAccount();
           emitEvent("auth:changed", info);
           return info;
         });
@@ -998,10 +999,16 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         return s.auth.setUsername(strArg(params[0]), textArg(params[1]));
       case "auth:skipUsername":
         return s.auth.skipUsernameClaim(textArg(params[0]));
-      case "auth:signUp":
-        return s.auth.signUp(strArg(params[0]), strArg(params[1]), strArg(params[2]));
-      case "auth:signIn":
-        return s.auth.signIn(strArg(params[0]), strArg(params[1]));
+      case "auth:signUp": {
+        const info = await s.auth.signUp(strArg(params[0]), strArg(params[1]), strArg(params[2]));
+        s.social.forgetAccount();
+        return info;
+      }
+      case "auth:signIn": {
+        const info = await s.auth.signIn(strArg(params[0]), strArg(params[1]));
+        s.social.forgetAccount();
+        return info;
+      }
       case "auth:signInGoogle":
         return s.transition.serializeData(async () => {
           await s.persist.drainWrites();
@@ -1010,6 +1017,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           const info = await s.auth.signInGoogle();
           if (info.isNewAccount) {
             await s.auth.signOut();
+            s.social.forgetAccount();
             throw new Error(
               "No Ritmo account uses that Google account. Go back and choose Continue with Google."
             );
@@ -1171,8 +1179,9 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           }
           driveCloud = null;
           s.rooms.forgetAccount();
-          s.social.forgetAccount();
           const info = await s.auth.signOut();
+          // Only now: during that network logout a window could still bring the old account back.
+          s.social.forgetAccount();
           await s.transition.changeOwner("guest", false);
           s.downloaded.noteLibrary(null);
           s.sync.resetSyncState();

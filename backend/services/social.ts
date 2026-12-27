@@ -525,6 +525,7 @@ export async function updateProfile(patch: {
   shareListening?: boolean;
   allowRoomInvites?: boolean;
 }): Promise<SocialProfile> {
+  if (!record(patch)) throw new Error("Nothing to change.");
   const handle = str(patch.handle);
   const problem = handle?.trim() ? handleProblem(handle) : null;
   if (problem) throw new Error(problem);
@@ -542,7 +543,8 @@ export async function updateProfile(patch: {
 
 /** Finds one person by friend code, @handle or friend link; null when there's no such person. */
 export async function lookupUser(query: string): Promise<SocialUserLookup | null> {
-  const text = friendQueryIn(String(query));
+  if (typeof query !== "string") throw new Error("That isn't a friend code or handle.");
+  const text = friendQueryIn(query);
   const raw = text && (await rpc("social_lookup_user", { p_query: text }));
   if (!raw) return null;
   return { ...need(person(raw)), relation: need(relation(raw)) };
@@ -600,6 +602,7 @@ export async function sendMessage(input: {
   attachment?: SocialAttachment | null;
   replyToId?: string | null;
 }): Promise<ChatMessage> {
+  if (!record(input)) throw new Error(EMPTY_MESSAGE);
   const attachment = input.attachment == null ? null : parseAttachment(input.attachment);
   if (input.attachment != null && !attachment) throw new Error(NOT_SHAREABLE);
   const body = bodyText(input.body);

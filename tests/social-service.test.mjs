@@ -561,3 +561,13 @@ test("the module has no node import, and brings no other service with it", async
   assert.deepEqual(Object.values(metafile.outputs)[0].imports, []);
   assert.deepEqual(inputs.filter((f) => /node_modules|backend\/services\/(?!social\.ts)/.test(f)), []);
 });
+
+test("a call with the wrong kind of argument is refused in plain words, before the server", async () => {
+  const h = await load();
+  await assert.rejects(h.social.updateProfile(null), { message: "Nothing to change." });
+  await assert.rejects(h.social.sendMessage(null), { message: "A message is 1 to 1000 characters" });
+  for (const query of [null, 42, { toString: null }]) {
+    await assert.rejects(h.social.lookupUser(query), { message: "That isn't a friend code or handle." });
+  }
+  assert.deepEqual(h.server.calls, []);
+});
