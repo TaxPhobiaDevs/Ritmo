@@ -356,9 +356,48 @@ test("a block isolates both ways", async (t) => {
   await assert.rejects(call(ALICE, "social_block_user", [uuid()]), /Couldn't find that person/);
 });
 
+test("live events and read receipts stop at a block", async (t) => {
+  const { db, call, befriend, dm, send, lists } = await database(t);
+  const chat = await dm(ALICE, BOB);
+  await send(BOB, chat, "from bob");
+  await send(ALICE, chat, "from alice");
+  // What a call sends live, as "whose channel: which event".
+  const live = async (fn) => {
+    const { max } = (await db.query("select max(id) from realtime.messages")).rows[0];
+    await fn();
+    const { rows } = await db.query("select topic, event from realtime.messages where id > $1 order by topic", [max]);
+    return rows.map((r) => `${{ [`user:${ALICE}`]: "alice", [`user:${BOB}`]: "bob" }[r.topic]}: ${r.event}`);
+  };
+  const say = async (user) => (await send(user, chat, "to read and delete")).id;
+  const read = (user, id) => live(() => call(user, "social_mark_read", [chat, id]));
+  const remove = (user, id) => live(() => call(user, "social_delete_message", [id]));
+  const receipt = async (user) => (await lists(user))[0].peerLastReadAtMs;
+
+  let [a1, a2, b1, b2] = [await say(ALICE), await say(ALICE), await say(BOB), await say(BOB)];
+  assert.deepEqual(await read(ALICE, a1), ["alice: read", "bob: read"], "friends hear it");
+  assert.deepEqual(await read(BOB, a1), ["alice: read", "bob: read"]);
+  assert.ok(await receipt(BOB));
+
+  await call(ALICE, "social_remove_friend", [BOB]);
+  assert.deepEqual(await read(ALICE, a2), ["alice: read"], "no longer friends: one's own devices only");
+  assert.deepEqual(await read(BOB, a2), ["bob: read"]);
+  assert.deepEqual([await receipt(ALICE), await receipt(BOB)], [null, null]);
+  assert.deepEqual(await remove(ALICE, a1), ["alice: message", "bob: message"], "a deleted message goes from both screens");
+  assert.deepEqual(await remove(BOB, b1), ["alice: message", "bob: message"]);
+
+  await befriend(ALICE, BOB);
+  assert.ok(await receipt(BOB));
+  await call(ALICE, "social_block_user", [BOB]);
+  assert.deepEqual(await read(BOB, b2), ["bob: read"]);
+  assert.deepEqual(await read(ALICE, b2), ["alice: read"]);
+  assert.equal(await receipt(BOB), null, "as if unfriended");
+  assert.deepEqual(await remove(BOB, b2), ["bob: message"]);
+  assert.deepEqual(await remove(ALICE, a2), ["alice: message"]);
+});
+
 test("mutual blocks are independent", async (t) => {
-  const { call, dm, lists } = await database(t);
-  await dm(ALICE, BOB);
+  const { call, dm, send, lists } = await database(t);
+  await send(ALICE, await dm(ALICE, BOB), "hi");
   const code = (await call(ALICE, "social_bootstrap")).profile.friendCode;
   await call(ALICE, "social_block_user", [BOB]);
   await call(BOB, "social_block_user", [ALICE]);
@@ -424,7 +463,7 @@ test("sending the same id twice stores one message", async (t) => {
 });
 
 test("both people open the same DM", async (t) => {
-  const { call, befriend, lists } = await database(t);
+  const { call, befriend, send, lists } = await database(t);
   await assert.rejects(call(ALICE, "social_open_dm", [BOB]), /can't message this person/);
   await call(ALICE, "social_send_friend_request", [BOB]);
   await assert.rejects(call(ALICE, "social_open_dm", [BOB]), /can't message this person/, "asking isn't being friends");
@@ -437,7 +476,11 @@ test("both people open the same DM", async (t) => {
   });
   const theirs = await call(BOB, "social_open_dm", [ALICE]);
   assert.deepEqual([theirs.id, theirs.peer.userId], [mine.id, ALICE]);
-  assert.equal((await lists(ALICE)).length, 1);
+  // Nothing written yet: only the one who started the chat has it in the list.
+  assert.deepEqual((await lists(ALICE)).map((c) => c.id), [mine.id]);
+  assert.deepEqual(await lists(BOB), []);
+  await send(ALICE, mine.id, "hi");
+  assert.deepEqual((await lists(BOB)).map((c) => c.id), [mine.id]);
   await assert.rejects(call(CAROL, "social_get_messages", [mine.id]), /isn't available/);
 });
 
@@ -512,6 +555,7 @@ test("unread counts with equal timestamps", async (t) => {
   const high = "20000000-0000-4000-8000-000000000000";
   await db.query(`insert into public.messages (id, conversation_id, sender_id, body, created_at, updated_at)
     select id, $1, $2, 'hi', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' from unnest($3::uuid[]) id`, [chat, ALICE, [low, high]]);
+  await db.query("update public.conversations set last_message_id = $1 where id = $2", [high, chat]);
   assert.equal(await unread(BOB), 2);
   await call(BOB, "social_mark_read", [chat, low]);
   assert.equal(await unread(BOB), 1);
@@ -619,6 +663,9 @@ test("body and attachment checks", async (t) => {
     "a song from this computer": { kind: "track", track: song(1, { id: "local:abc" }) },
     "a song's path on this computer": { kind: "track", track: song(1, { localPath: "C:/Music/x.mp3" }) },
     "who added a song": { kind: "track", track: song(1, { addedBy: { userId: ALICE, name: "alice" } }) },
+    "a song whose title isn't text": { kind: "track", track: song(1, { title: { x: 1 } }) },
+    "a song with no artist": { kind: "track", track: song(1, { artist: undefined }) },
+    "a song with a long title": { kind: "track", track: song(1, { title: "x".repeat(301) }) },
     "no song": { kind: "track" },
     "a Replay cover elsewhere": { ...accepted[6][0], topArtist: { name: "A", thumb: "https://evil.example/x" } },
     "a Replay with words for numbers": { ...accepted[6][0], plays: "many" },
@@ -643,7 +690,7 @@ test("playlist limits", async (t) => {
   const many = (n) => Array.from({ length: n }, (_, i) => song(i));
   for (const [tracks, name] of [
     [[], "Mix"], [many(501), "Mix"], [{}, "Mix"], [null, "Mix"], [[song(1), song(2, { id: "local:x" })], "Mix"], [[song(1, { addedBy: { userId: ALICE, name: "a" } })], "Mix"],
-    [[song(1, { thumb: "https://evil.example/x" })], "Mix"], [many(100).map((s) => ({ ...s, title: "x".repeat(3000) })), "Mix"],
+    [[song(1, { thumb: "https://evil.example/x" })], "Mix"], [[song(1, { title: { x: 1 } })], "Mix"], [many(100).map((s) => ({ ...s, album: "x".repeat(3000) })), "Mix"],
   ]) await assert.rejects(create(tracks, name), /That can't be shared/);
   for (const name of ["", "  ", "x".repeat(101), null]) await assert.rejects(create([song(1)], name), /1 to 100/);
 
@@ -768,30 +815,50 @@ test("the locked-room pass", async (t) => {
   await db.query("update public.rooms set max_members = 10, host_id = $1 where id = $2", [DAVE, room.id]);
   await assert.rejects(join(BOB), /locked/);
   await db.query("update public.rooms set host_id = $1 where id = $2", [ALICE, room.id]);
-  // Being blocked closes the door too, and unfriending stops new invites.
+  // It counts only between friends: gone after a block, even one taken back, and after unfriending.
+  const listed = async () => (await call(BOB, "social_bootstrap")).roomInvites.length;
+  assert.equal(await listed(), 1);
   await call(BOB, "social_block_user", [ALICE]);
   await assert.rejects(join(BOB), /locked/);
   await call(BOB, "social_unblock_user", [ALICE]);
+  await assert.rejects(join(BOB), /locked/);
+  assert.equal(await listed(), 0);
+  await befriend(ALICE, BOB);
+  assert.equal(await listed(), 1);
+  await call(ALICE, "social_remove_friend", [BOB]);
+  await assert.rejects(join(BOB), /locked/);
+  assert.equal(await listed(), 0);
   await assert.rejects(call(ALICE, "social_invite_to_room", [BOB]), /aren't taking Room invites/);
   await befriend(ALICE, BOB);
   await call(BOB, "social_update_profile", [null, null, null, false]);
   await assert.rejects(call(ALICE, "social_invite_to_room", [BOB]), /aren't taking Room invites/);
   await call(BOB, "social_update_profile", [null, null, null, true]);
+  await older("2 minutes");
   await db.query(`insert into public.room_invitations (room_id, inviter_id, invitee_id, status)
     select $1, $2, $3, 'expired' from generate_series(1, 20)`, [room.id, ALICE, CAROL]);
   await assert.rejects(call(ALICE, "social_invite_to_room", [BOB]), /too many invites/);
 });
 
-test("closing the room and starting another doesn't reset the invite limit", async (t) => {
-  const { call, befriend } = await database(t);
+test("closing the room and deleting the message doesn't reset the invite limit", async (t) => {
+  const { db, call, one, befriend, events } = await database(t);
   await befriend(ALICE, BOB);
+  let room;
   for (let i = 0; i < 20; i++) {
-    const { id } = await call(ALICE, "room_create");
-    await call(ALICE, "social_invite_to_room", [BOB]);
-    await call(ALICE, "room_leave", [id]);
+    room = await call(ALICE, "room_create");
+    const invited = await call(ALICE, "social_invite_to_room", [BOB]);
+    await call(ALICE, "social_delete_message", [invited.id]);
+    await call(ALICE, "room_leave", [room.id]);
   }
-  await call(ALICE, "room_create");
+  assert.deepEqual((await call(BOB, "social_bootstrap")).roomInvites, [], "the invites to closed rooms aren't listed");
+  room = await call(ALICE, "room_create");
   await assert.rejects(call(ALICE, "social_invite_to_room", [BOB]), /too many invites/);
+  assert.equal((await events(BOB, "room_invite")).length, 20);
+
+  await db.query("update public.room_invitations set created_at = now() - interval '25 hours'");
+  // A room's song isn't checked as closely as a message's: one that can't be shown is left out.
+  await call(ALICE, "room_update", [room.id, room.seq, song(1, { title: { x: 1 } }), 0, true, [], true, ""]);
+  assert.equal((await call(ALICE, "social_invite_to_room", [BOB])).attachment.track, null);
+  assert.equal((await one("select count(*)::int as n from public.room_invitations")).n, 1, "yesterday's are cleared away");
 });
 
 test("a refused join changes nothing", async (t) => {
@@ -820,7 +887,7 @@ test("presence", async (t) => {
   assert.deepEqual(online, { ...offline, status: "online", updatedAtMs: online.updatedAtMs });
   await call(BOB, "social_heartbeat", [true, song(1)]);
   assert.deepEqual([(await bob()).status, (await bob()).track], ["listening", song(1)]);
-  for (const bad of [song(1, { thumb: "https://evil.example/x" }), song(1, { id: "local:x" }), "x", { id: 1 }]) {
+  for (const bad of [song(1, { thumb: "https://evil.example/x" }), song(1, { id: "local:x" }), song(1, { title: { x: 1 } }), "x", { id: 1 }]) {
     await call(BOB, "social_heartbeat", [true, JSON.stringify(bad)]);
     assert.equal((await bob()).status, "online", "a song that can't be shown is nothing playing");
   }

@@ -139,7 +139,8 @@ create index if not exists shared_playlists_owner_idx on public.shared_playlists
 
 create table if not exists public.room_invitations (
   id uuid primary key default gen_random_uuid(),
-  room_id uuid not null references public.rooms(id) on delete cascade,
+  -- Null once the room is gone: no longer an invite, but it still counts towards the inviter's hourly limit.
+  room_id uuid references public.rooms(id) on delete set null,
   inviter_id uuid not null references auth.users(id) on delete cascade,
   invitee_id uuid not null references auth.users(id) on delete cascade,
   status text not null default 'pending' check (status in ('pending', 'accepted', 'declined', 'expired')),
@@ -289,6 +290,12 @@ language sql immutable security definer set search_path = '' as $$
   select coalesce(p_url = '' or p_url ~* '^https://([a-z0-9-]+\.)*(ytimg|googleusercontent|ggpht)\.com(/[^[:space:]]*)?$', false);
 $$;
 
+-- A JSON text of p_min to p_max characters.
+create or replace function public.social_text_ok(p_value jsonb, p_min int, p_max int) returns boolean
+language sql immutable security definer set search_path = '' as $$
+  select coalesce(jsonb_typeof(p_value) = 'string' and char_length(p_value #>> '{}') between p_min and p_max, false);
+$$;
+
 -- A song that may be shown to friends: pictures as above, and nothing about who
 -- added it or where it is on somebody's computer.
 create or replace function public.social_track_ok(p_track jsonb) returns boolean
@@ -296,14 +303,9 @@ language sql immutable security definer set search_path = '' as $$
   select coalesce(
     public.room_song_ok(p_track)
     and not (p_track ?| array['addedBy', 'localPath'])
+    and public.social_text_ok(p_track->'title', 1, 300) and public.social_text_ok(p_track->'artist', 0, 300)
     and public.social_thumb_ok(p_track->>'thumb')
     and public.social_thumb_ok(coalesce(p_track->>'artistImage', '')), false);
-$$;
-
--- A JSON text of p_min to p_max characters.
-create or replace function public.social_text_ok(p_value jsonb, p_min int, p_max int) returns boolean
-language sql immutable security definer set search_path = '' as $$
-  select coalesce(jsonb_typeof(p_value) = 'string' and char_length(p_value #>> '{}') between p_min and p_max, false);
 $$;
 
 -- What the app may attach to a message (SocialAttachment). Not a room_invite:
@@ -418,7 +420,7 @@ language sql stable security definer set search_path = '' as $$
   select public.social_conversation_head(c.id) || jsonb_build_object(
     'kind', c.kind,
     'peer', public.social_person(peer.user_id),
-    'canMessage', public.social_can_message(c.id, p_for),
+    'canMessage', can.message,
     -- Up to 100. The coalesce stands for "nothing read yet" and, unlike an "or", can use the index.
     'unreadCount', (
       select count(*) from (
@@ -428,11 +430,12 @@ language sql stable security definer set search_path = '' as $$
         limit 100
       ) unread
     ),
-    'peerLastReadAtMs', public.social_ms(peer.last_read_at)
+    'peerLastReadAtMs', case when can.message then public.social_ms(peer.last_read_at) end
   )
   from public.conversations c
   join public.conversation_members me on me.conversation_id = c.id and me.user_id = p_for
   join public.conversation_members peer on peer.conversation_id = c.id and peer.user_id <> p_for
+  cross join lateral (select public.social_can_message(c.id, p_for) as message) can
   where c.id = p_conversation and c.kind = 'dm';
 $$;
 
@@ -464,16 +467,20 @@ exception when others then
 end $$;
 
 -- Tells everyone in the conversation, the sender's other devices included,
--- about a message: 'new', 'edit', 'delete' or 'reaction'.
+-- about a message: 'new', 'edit', 'delete' or 'reaction'. Nothing crosses a
+-- block: one's own message can still be deleted then, and only oneself hears it.
 create or replace function public.social_notify_message(p_message uuid, p_change text) returns void
 language plpgsql security definer set search_path = '' as $$
 declare
-  v_conversation uuid := (select conversation_id from public.messages where id = p_message);
-  v_payload jsonb := jsonb_build_object('change', p_change, 'message', public.social_message_json(p_message),
-    'conversation', public.social_conversation_head(v_conversation));
+  m public.messages;
+  v_payload jsonb;
 begin
+  select * into m from public.messages where id = p_message;
+  v_payload := jsonb_build_object('change', p_change, 'message', public.social_message_json(m.id),
+    'conversation', public.social_conversation_head(m.conversation_id));
   perform public.social_notify(user_id, 'message', v_payload)
-  from public.conversation_members where conversation_id = v_conversation;
+  from public.conversation_members
+  where conversation_id = m.conversation_id and not public.social_is_blocked(user_id, m.sender_id);
 end $$;
 
 -- The two people's dm, made if they have none. The caller holds the pair lock.
@@ -528,6 +535,8 @@ end $$;
 create or replace function public.social_guard_member() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
+  -- One at a time: two people added at the same moment wouldn't see each other.
+  perform 1 from public.conversations where id = new.conversation_id for update;
   if exists (
     select 1 from public.conversation_members m
     where m.conversation_id = new.conversation_id and m.user_id <> new.user_id
@@ -577,7 +586,8 @@ begin
       'roomInvites', coalesce((
         select jsonb_agg(public.social_invite_json(i.id) order by i.created_at desc, i.id)
         from public.room_invitations i join public.rooms r on r.id = i.room_id
-        where i.invitee_id = me and i.status = 'pending' and i.expires_at > now() and r.expires_at > now()), '[]'::jsonb)
+        where i.invitee_id = me and i.status = 'pending' and i.expires_at > now() and r.expires_at > now()
+          and public.social_are_friends(me, i.inviter_id)), '[]'::jsonb)
     )
   );
 end $$;
@@ -649,6 +659,7 @@ begin
     raise exception 'That request is no longer there';
   end if;
   if p_accept and public.social_friend_count(me) >= 500 then raise exception 'You can have up to 500 friends'; end if;
+  -- Counted without the requester's lock: several people accepting at once can take them one or two over.
   if p_accept and public.social_friend_count(p_requester) >= 500 then raise exception 'They can''t add more friends right now'; end if;
   update public.friendships set status = case when p_accept then 'accepted' else 'declined' end, updated_at = now()
   where user_a = least(me, p_requester) and user_b = greatest(me, p_requester);
@@ -720,30 +731,24 @@ begin
   end if;
 end $$;
 
--- Blocks somebody: no longer friends, no invites between the two. To them it
--- looks like being unfriended.
+-- Blocks somebody. It ends the friendship, and Room invites count only between
+-- friends. To them it looks like being unfriended.
 create or replace function public.social_block_user(p_target uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 declare
   me uuid := (select auth.uid());
-  v_invites boolean;
-  v_friends boolean;
 begin
   if me is null then raise exception 'Sign in first'; end if;
   if p_target is null or p_target = me or not exists (select 1 from auth.users where id = p_target) then
     raise exception 'Couldn''t find that person';
   end if;
   perform public.social_lock_pair(me, p_target);
-  update public.room_invitations set status = 'expired'
-  where status = 'pending' and ((inviter_id = me and invitee_id = p_target) or (inviter_id = p_target and invitee_id = me));
-  v_invites := found;
   perform 1 from public.conversations where dm_a = least(me, p_target) and dm_b = greatest(me, p_target) for update;
   insert into public.user_blocks (blocker_id, blocked_id) values (me, p_target) on conflict do nothing;
   delete from public.friendships where user_a = least(me, p_target) and user_b = greatest(me, p_target) and status <> 'declined';
-  v_friends := found;
+  -- They hear of it only if they lost something by it: otherwise the event alone would tell them.
+  if found then perform public.social_notify(p_target, 'state_changed', '{}'::jsonb); end if;
   perform public.social_notify(me, 'state_changed', '{}'::jsonb);
-  -- Only if they lost something by it: otherwise the event alone would tell them.
-  if v_invites or v_friends then perform public.social_notify(p_target, 'state_changed', '{}'::jsonb); end if;
 end $$;
 
 -- Takes one's own block back. The friendship doesn't come back with it.
@@ -832,7 +837,8 @@ begin
   return public.social_conversation_json(v_id, me);
 end $$;
 
--- One's chats, newest first, without those with people one has blocked.
+-- One's chats, newest first, without those with people one has blocked, and
+-- without those somebody else opened but hasn't written in yet.
 create or replace function public.social_list_conversations() returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 declare
@@ -844,7 +850,7 @@ begin
     from (
       select c.id, coalesce(c.last_message_at, c.created_at) as at
       from public.conversation_members m join public.conversations c on c.id = m.conversation_id
-      where m.user_id = me and c.kind = 'dm'
+      where m.user_id = me and c.kind = 'dm' and (c.last_message_id is not null or c.created_by = me)
         and not exists (select 1 from public.user_blocks b where b.blocker_id = me and b.blocked_id in (c.dm_a, c.dm_b))
       order by at desc, c.id limit 200
     ) newest
@@ -992,7 +998,8 @@ begin
   return public.social_message_json(m.id);
 end $$;
 
--- "I've read up to this message". Never moves back.
+-- "I've read up to this message". Never moves back. The other person is told
+-- only while the two can message each other.
 create or replace function public.social_mark_read(p_conversation uuid, p_message_id uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -1010,7 +1017,8 @@ begin
   if found then
     perform public.social_notify(user_id, 'read', jsonb_build_object(
       'conversationId', p_conversation, 'userId', me, 'lastReadAtMs', public.social_ms(v_at), 'lastReadMessageId', p_message_id))
-    from public.conversation_members where conversation_id = p_conversation;
+    from public.conversation_members
+    where conversation_id = p_conversation and (user_id = me or public.social_can_message(p_conversation, me));
   end if;
 end $$;
 
@@ -1110,19 +1118,20 @@ begin
   ) then
     raise exception 'You just invited them';
   end if;
-  -- The messages are counted too: a room's invites go with it when it closes.
-  if greatest(
-    (select count(*) from public.room_invitations where inviter_id = me and created_at > now() - interval '1 hour'),
-    (select count(*) from public.messages where sender_id = me and created_at > now() - interval '1 hour' and attachment->>'kind' = 'room_invite')
-  ) >= 20 then
+  if (select count(*) from public.room_invitations where inviter_id = me and created_at > now() - interval '1 hour') >= 20 then
     raise exception 'You''ve sent too many invites';
   end if;
   update public.room_invitations set status = 'expired'
   where room_id = r.id and inviter_id = me and invitee_id = p_friend and status = 'pending';
+  -- Old ones are of no use any more. Any that somebody else is changing right now stay for the next time.
+  delete from public.room_invitations where id in (
+    select id from public.room_invitations where inviter_id = me and created_at < now() - interval '1 day' for update skip locked
+  );
   insert into public.room_invitations (room_id, inviter_id, invitee_id) values (r.id, me, p_friend) returning * into v_invite;
   -- A room's song may carry any picture, and who added it: not in a message.
   v_track := r.track - array['addedBy', 'localPath', 'artistImage'];
   if not public.social_thumb_ok(v_track->>'thumb') then v_track := v_track || '{"thumb": ""}'::jsonb; end if;
+  if not public.social_track_ok(v_track) then v_track := null; end if;
   perform public.social_notify(p_friend, 'room_invite', jsonb_build_object('invite', public.social_invite_json(v_invite.id)));
   return public.social_post_message(gen_random_uuid(), public.social_dm(me, p_friend), me, null, jsonb_build_object(
     'kind', 'room_invite', 'inviteId', v_invite.id, 'code', r.code, 'title', r.title,
@@ -1146,7 +1155,7 @@ end $$;
 -- ---------------------------------------------------------------
 
 -- As in 0009. New: the host's invite is a pass into the locked room for its
--- hour (so a phone that dropped off can come back), and joining uses up one's invites.
+-- hour (so a phone that dropped off can come back) while the two are friends, and joining uses up one's invites.
 create or replace function public.room_join(p_code text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -1168,7 +1177,7 @@ begin
       select 1 from public.room_invitations i
       where i.room_id = r.id and i.invitee_id = me and i.inviter_id = r.host_id
         and i.status in ('pending', 'accepted') and i.expires_at > now()
-        and not public.social_is_blocked(me, r.host_id)
+        and public.social_are_friends(me, r.host_id)
     ) then
       raise exception 'This room is locked';
     end if;
