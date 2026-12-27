@@ -2,6 +2,7 @@
 //!
 //! Supported links:
 //! - `ritmo://room/CODE` -> stores pending room invite + emits `room:invite` to `main`.
+//! - `ritmo://friend/CODE` or `.../@handle` -> stores the pending link + emits `social:friendLink` to `main`.
 //! - `ritmo://oauth/callback?code=...` -> validates strictly and forwards to sidecar `auth:oauthCallback`.
 
 use std::sync::Mutex;
@@ -14,12 +15,14 @@ use crate::AppState;
 
 pub struct DeepLinkState {
     pending_room_invite: Mutex<Option<String>>,
+    pending_friend_link: Mutex<Option<String>>,
 }
 
 impl Default for DeepLinkState {
     fn default() -> Self {
         Self {
             pending_room_invite: Mutex::new(None),
+            pending_friend_link: Mutex::new(None),
         }
     }
 }
@@ -33,6 +36,16 @@ impl DeepLinkState {
 
     pub fn take_invite(&self) -> Option<String> {
         self.pending_room_invite.lock().ok().and_then(|mut g| g.take())
+    }
+
+    pub fn set_friend_link(&self, link: String) {
+        if let Ok(mut guard) = self.pending_friend_link.lock() {
+            *guard = Some(link);
+        }
+    }
+
+    pub fn take_friend_link(&self) -> Option<String> {
+        self.pending_friend_link.lock().ok().and_then(|mut g| g.take())
     }
 }
 
@@ -65,6 +78,27 @@ pub fn parse_room_invite(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The friend code (`K7M39P2X`) or handle (`@alice_99`) of a `ritmo://friend/...` link, matching
+/// `src/lib/socialValidation.ts`. Only those characters pass, so queries and fragments don't.
+pub fn parse_friend_link(raw: &str) -> Option<String> {
+    const PREFIX: &str = "ritmo://friend/";
+    let trimmed = raw.trim();
+    if !trimmed.get(..PREFIX.len())?.eq_ignore_ascii_case(PREFIX) {
+        return None;
+    }
+    let seg = trimmed[PREFIX.len()..].trim_end_matches('/');
+    // Browsers and messengers encode the @.
+    if let Some(name) = seg.strip_prefix('@').or_else(|| seg.strip_prefix("%40")) {
+        let name = name.to_ascii_lowercase();
+        let ok = (3..=20).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        return ok.then(|| format!("@{name}"));
+    }
+    let code = seg.replace('-', "").to_ascii_uppercase();
+    let ok = code.len() == 8 && code.chars().all(|c| "ABCDEFGHJKMNPQRSTUVWXYZ23456789".contains(c));
+    ok.then_some(code)
 }
 
 /// Validates a `ritmo://oauth/callback?code=...` URL before forwarding to Supabase auth.
@@ -106,6 +140,13 @@ pub fn handle_deep_link_url(app: &AppHandle, url: &str) {
         return;
     }
 
+    if let Some(link) = parse_friend_link(url) {
+        let state = app.state::<AppState>();
+        state.deeplink.set_friend_link(link);
+        let _ = app.emit_to("main", "social:friendLink", ());
+        return;
+    }
+
     if let Some(valid_oauth) = validate_oauth_callback_url(url) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
@@ -134,9 +175,59 @@ pub fn room_take_invite(window: Window, state: State<'_, AppState>) -> Result<Op
     Ok(state.deeplink.take_invite())
 }
 
+#[tauri::command]
+pub fn social_take_friend_link(window: Window, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    crate::require_main_window(&window)?;
+    Ok(state.deeplink.take_friend_link())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_room_invite, validate_oauth_callback_url};
+    use super::{parse_friend_link, parse_room_invite, validate_oauth_callback_url, DeepLinkState};
+
+    #[test]
+    fn parses_friend_codes_and_handles() {
+        let code = Some("K7M39P2X".to_string());
+        assert_eq!(parse_friend_link("ritmo://friend/K7M39P2X"), code);
+        assert_eq!(parse_friend_link("RITMO://friend/k7m3-9p2x/"), code);
+        let handle = Some("@alice_99".to_string());
+        assert_eq!(parse_friend_link("ritmo://friend/@Alice_99"), handle);
+        assert_eq!(parse_friend_link("ritmo://friend/%40Alice_99"), handle);
+    }
+
+    #[test]
+    fn rejects_other_friend_links() {
+        for raw in [
+            "ritmo://friend/",
+            "ritmo://friend/a/b",
+            "ritmo://friend/K7M39P2X#x",
+            "ritmo://friend/K7M39P2X?x=1",
+            "ritmo://friend/%2e%2e",
+            "https://example.com/friend/abc",
+            "ritmo://friend/K7M39P2",
+            "ritmo://friend/K7M39P2XA",
+            "ritmo://friend/K7M39P20", // 0 is not in the alphabet
+            "ritmo://friend/alice_99", // a handle needs its @
+            "ritmo://friend/@al",
+            "ritmo://friend/@abcdefghijklmnopqrstu",
+            "ritmo://friend/@al.ice",
+            "ritmo://friend/@alic\u{e9}",
+            "ritmo://frien\u{e9}/K7M39P2X",
+            "ritmo://room/ABCDEF",
+        ] {
+            assert_eq!(parse_friend_link(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_friend_link_leaves_a_waiting_room_invite_alone() {
+        let state = DeepLinkState::default();
+        state.set_invite("ABCDEF".to_string());
+        state.set_friend_link("@alice_99".to_string());
+        assert_eq!(state.take_friend_link(), Some("@alice_99".to_string()));
+        assert_eq!(state.take_friend_link(), None);
+        assert_eq!(state.take_invite(), Some("ABCDEF".to_string()));
+    }
 
     #[test]
     fn parses_valid_room_invite_urls() {

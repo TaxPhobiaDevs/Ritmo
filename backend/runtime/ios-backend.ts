@@ -44,6 +44,7 @@ interface BootedServices {
   sync: typeof import("../services/sync");
   rooms: typeof import("../services/rooms");
   roomsAuth: typeof import("../services/rooms-auth");
+  social: typeof import("../services/social");
   spotify: typeof import("../services/spotify");
   appleMusic: typeof import("../services/apple-music");
   canvas: typeof import("../services/canvas");
@@ -277,6 +278,18 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
     return account;
   }
 
+  /** Who friends and chat run as. Without `create`, a Drive account is only looked up, never signed in. */
+  async function socialAccount(s: BootedServices, create: boolean) {
+    const info = s.auth.sessionInfo();
+    if (info.mode !== "account" || !info.userId) return null;
+    return info.kind === "drive" && !create ? s.roomsAuth.currentRoomsAccount(info.userId) : roomsAccountNow(s);
+  }
+
+  /** Both goodbyes need the session, so they go before anything signs out; side by side, not to be slower. */
+  function leaveRoomAndSocial(s: BootedServices) {
+    return Promise.all([s.rooms.leaveRoom().catch(() => undefined), s.social.shutdown()]);
+  }
+
   async function flushAndReload(s: BootedServices): Promise<void> {
     await s.persist.drainWrites().catch(() => undefined);
     await getPlatformRuntime().flushPendingWrites?.();
@@ -359,6 +372,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         sync,
         rooms,
         roomsAuth,
+        social,
         spotify,
         appleMusic,
         canvas,
@@ -378,6 +392,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         import("../services/sync"),
         import("../services/rooms"),
         import("../services/rooms-auth"),
+        import("../services/social"),
         import("../services/spotify"),
         import("../services/apple-music"),
         import("../services/canvas"),
@@ -399,6 +414,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         sync,
         rooms,
         roomsAuth,
+        social,
         spotify,
         appleMusic,
         canvas,
@@ -412,7 +428,12 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
       sync.bindClient(() => auth.getClient());
       sync.bindDriveCloud(() => currentDrive(booted));
       rooms.bindRoomsAccount(() => roomsAccountNow(booted));
-      roomsAuth.onRoomsAuthSignedOut(() => rooms.forgetAccount());
+      social.bindSocialAccount((ask) => socialAccount(booted, ask.create));
+      social.onSocialEvent((event) => emitEvent("social:event", event));
+      roomsAuth.onRoomsAuthSignedOut(() => {
+        rooms.forgetAccount();
+        social.forgetAccount();
+      });
       sync.bindRestoredNotifier((stores, seq) => {
         if (stores.includes("library")) downloaded.noteLibrary(null);
         emitEvent("sync:restored", { stores, seq });
@@ -666,6 +687,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         try {
           s.sync.stopWatching();
           driveCloud = null;
+          await s.social.shutdown();
           await s.roomsAuth.signOut().catch(() => undefined);
           await s.persist.resetAppData();
           await getPlatformRuntime().flushPendingWrites?.();
@@ -674,6 +696,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           s.downloaded.noteLibrary(null);
           s.google.forgetLocal();
           s.rooms.forgetAccount();
+          s.social.forgetAccount();
           s.sync.resetSyncState();
           s.stats.reloadStore();
           return true;
@@ -890,6 +913,58 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         return snap;
       }
 
+      // Friends & chat (the service checks its own arguments)
+      case "social:connect":
+        return s.social.connect(params[0] === true);
+      case "social:watchTyping":
+        return s.social.watchTyping(params[0] as never);
+      case "social:sendTyping":
+        return s.social.sendTyping();
+      case "social:bootstrap":
+        return s.social.bootstrap();
+      case "social:updateProfile":
+        return s.social.updateProfile(params[0] as never);
+      case "social:lookupUser":
+        return s.social.lookupUser(params[0] as never);
+      case "social:sendFriendRequest":
+        return s.social.sendFriendRequest(params[0] as never);
+      case "social:respondFriendRequest":
+        return s.social.respondFriendRequest(params[0] as never, params[1] as never);
+      case "social:removeFriend":
+        return s.social.removeFriend(params[0] as never);
+      case "social:blockUser":
+        return s.social.blockUser(params[0] as never);
+      case "social:unblockUser":
+        return s.social.unblockUser(params[0] as never);
+      case "social:heartbeat":
+        return s.social.heartbeat(params[0] as never, params[1] as never);
+      case "social:friendsPresence":
+        return s.social.friendsPresence();
+      case "social:openDm":
+        return s.social.openDm(params[0] as never);
+      case "social:listConversations":
+        return s.social.listConversations();
+      case "social:getMessages":
+        return s.social.getMessages(params[0] as never, params[1] as never);
+      case "social:sendMessage":
+        return s.social.sendMessage(params[0] as never);
+      case "social:editMessage":
+        return s.social.editMessage(params[0] as never, params[1] as never);
+      case "social:deleteMessage":
+        return s.social.deleteMessage(params[0] as never);
+      case "social:toggleReaction":
+        return s.social.toggleReaction(params[0] as never, params[1] as never);
+      case "social:markRead":
+        return s.social.markRead(params[0] as never, params[1] as never);
+      case "social:createSharedPlaylist":
+        return s.social.createSharedPlaylist(params[0] as never, params[1] as never);
+      case "social:getSharedPlaylist":
+        return s.social.getSharedPlaylist(params[0] as never);
+      case "social:inviteToRoom":
+        return s.social.inviteToRoom(params[0] as never);
+      case "social:declineRoomInvite":
+        return s.social.declineRoomInvite(params[0] as never);
+
       // Accounts & sync
       case "auth:getSession":
         return sessionView(s);
@@ -898,6 +973,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           const name = s.validators.normalizeDisplayName(textArg(params[0]) ?? "");
           const problem = name ? s.validators.displayNameProblem(name) : null;
           if (problem) throw new Error(problem);
+          await s.social.shutdown();
           await s.transition.changeOwner("guest", false);
           s.downloaded.noteLibrary(null);
           s.sync.resetSyncState();
@@ -929,7 +1005,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
       case "auth:signInGoogle":
         return s.transition.serializeData(async () => {
           await s.persist.drainWrites();
-          await s.rooms.leaveRoom().catch(() => undefined);
+          await leaveRoomAndSocial(s);
           const previous = s.transition.currentOwner();
           const info = await s.auth.signInGoogle();
           if (info.isNewAccount) {
@@ -941,7 +1017,9 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           await s.transition.changeOwner(info.userId ?? "guest", false);
           s.downloaded.noteLibrary(null);
           s.rooms.forgetAccount();
+          s.social.forgetAccount();
           s.rooms.bindRoomsAccount(() => roomsAccountNow(s));
+          s.social.bindSocialAccount((ask) => socialAccount(s, ask.create));
           if (previous !== info.userId) {
             s.sync.resetSyncState(info.userId ?? undefined);
             s.stats.reloadStore();
@@ -957,7 +1035,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
       case "auth:signInDrive":
         return s.transition.serializeData(async () => {
           await s.persist.drainWrites();
-          await s.rooms.leaveRoom().catch(() => undefined);
+          await leaveRoomAndSocial(s);
           const previous = s.transition.currentOwner();
           const { identity } = await s.google.signIn();
           const userId = `google:${identity.sub}`;
@@ -980,7 +1058,9 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           await s.transition.changeOwner(userId, migrateGuest);
           s.downloaded.noteLibrary(null);
           s.rooms.forgetAccount();
+          s.social.forgetAccount();
           s.rooms.bindRoomsAccount(() => roomsAccountNow(s));
+          s.social.bindSocialAccount((ask) => socialAccount(s, ask.create));
           if (previous !== userId) {
             s.sync.resetSyncState(userId);
             s.stats.reloadStore();
@@ -1004,7 +1084,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
             throw new Error("There's no Ritmo account to move.");
           }
           await s.persist.drainWrites();
-          await s.rooms.leaveRoom().catch(() => undefined);
+          await leaveRoomAndSocial(s);
           await s.sync.syncNowExclusive().catch((err) => {
             console.warn("[ios-backend] pre-move sync failed:", err instanceof Error ? err.message : String(err));
           });
@@ -1029,7 +1109,9 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
           await s.transition.adoptOwner(userId);
           s.downloaded.noteLibrary(null);
           s.rooms.forgetAccount();
+          s.social.forgetAccount();
           s.rooms.bindRoomsAccount(() => roomsAccountNow(s));
+          s.social.bindSocialAccount((ask) => socialAccount(s, ask.create));
           await s.spotify.moveSpotify(previousOwner, userId);
           await s.appleMusic.moveAppleMusic(previousOwner, userId);
           s.sync.resetSyncState(userId);
@@ -1082,13 +1164,14 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         return s.transition.serializeData(async () => {
           s.sync.stopWatching();
           await s.persist.drainWrites();
-          await s.rooms.leaveRoom().catch(() => undefined);
+          await leaveRoomAndSocial(s);
           if (s.auth.readProfile()?.kind === "drive") {
             await s.roomsAuth.signOut().catch(() => undefined);
             await s.google.signOut().catch(() => undefined);
           }
           driveCloud = null;
           s.rooms.forgetAccount();
+          s.social.forgetAccount();
           const info = await s.auth.signOut();
           await s.transition.changeOwner("guest", false);
           s.downloaded.noteLibrary(null);

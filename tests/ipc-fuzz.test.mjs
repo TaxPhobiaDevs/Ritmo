@@ -81,6 +81,8 @@ async function loadRpcChannels() {
         forgetAppleMusic: async () => {}, moveAppleMusic: async () => {}, applePlaylists: async () => [],
         applePlaylist: async () => ({ name: "", songs: [], total: 0 }), publicPlaylist: async () => ({ name: "", songs: [], total: 0 }),
       };
+      // Every export of the real service, answering nothing.
+      if (name === "./services/social") return Object.fromEntries(Object.keys(srcModule("../backend/services/social")).map((key) => [key, async () => ({})]));
       if (name === "./services/rooms") return {
         onRoomChange() {}, onRoomEphemeral() {}, forgetAccount() {}, bindRoomsAccount() {}, roomView: () => ({ state: null, me: null, offsetMs: 0 }), createRoom: async () => ({}), joinRoom: async () => ({}),
         leaveRoom: async () => ({}), updateRoom: async () => ({}), setHostOnly: async () => ({}),

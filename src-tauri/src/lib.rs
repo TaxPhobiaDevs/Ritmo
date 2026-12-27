@@ -324,6 +324,7 @@ pub fn run() {
             files::replay_copy_image,
             // Deep link & Rooms
             deeplink::room_take_invite,
+            deeplink::social_take_friend_link,
             // Native auth windows (HttpOnly cookies)
             auth_window::spotify_connect,
             auth_window::apple_connect,
@@ -505,6 +506,7 @@ pub fn run() {
             files::mobile_opened_take,
             files::mobile_opened_forget,
             deeplink::room_take_invite,
+            deeplink::social_take_friend_link,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

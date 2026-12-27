@@ -20,7 +20,8 @@ const row = (store_name, payload) => ({ store_name, payload, updated_at: "2026-0
 // Only Electron, the SDK transport, and unrelated main-process services are replaced.
 function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ritmo-phase7-"));
-  const handlers = new Map(), modules = new Map(), events = [], calls = [], uploads = [], spotifyCalls = [], roomCalls = [], names = new Map();
+  const handlers = new Map(), modules = new Map(), events = [], calls = [], uploads = [], spotifyCalls = [], roomCalls = [], log = [], names = new Map();
+  const later = () => new Promise((r) => setTimeout(r, 5));
   let rows = [], user = "A", expired = false, authChanged, failUpload, failWrite, statsNotify = () => {};
   const sdk = {
     auth: {
@@ -30,7 +31,7 @@ function fixture() {
         return authenticate();
       },
       async signUp() { return authenticate(); },
-      async signOut() { authChanged?.("SIGNED_OUT", null); return { error: null }; },
+      async signOut() { log.push("signOut"); authChanged?.("SIGNED_OUT", null); return { error: null }; },
     },
     from(table) {
       // Display names (supabase/migrations/0003) sit in their own table, apart from the store rows.
@@ -109,9 +110,10 @@ function fixture() {
             moveGuestSpotify: async (owner) => { spotifyCalls.push(`moveGuest:${owner}`); },
           };
           if (name === "./services/apple-music") return { forgetAppleMusic: async () => {}, moveAppleMusic: async () => {} };
-          if (name === "./services/rooms") return { onRoomChange() {}, onRoomEphemeral() {}, forgetAccount() {}, leaveRoom: async () => { roomCalls.push("leave"); return {}; }, roomView: () => ({ state: null }), bindRoomsAccount() {}, recover: async () => {} };
-          if (name === "./services/google-auth") return { signOut: async () => {}, needsSignIn: () => false, identity: () => null, cancelSignIn() {} };
-          if (name === "./services/rooms-auth") return { signOut: async () => {}, currentRoomsAccount: async () => null };
+          if (name === "./services/rooms") return { onRoomChange() {}, onRoomEphemeral() {}, forgetAccount() { log.push("room forget"); }, leaveRoom: async () => { roomCalls.push("leave"); await later(); log.push("leave"); return {}; }, roomView: () => ({ state: null }), bindRoomsAccount() {}, recover: async () => {} };
+          if (name === "./services/social") return { bindSocialAccount() {}, onSocialEvent() {}, forgetAccount() { log.push("social forget"); }, shutdown: async () => { log.push("shutdown start"); await later(); await later(); log.push("shutdown"); } };
+          if (name === "./services/google-auth") return { signOut: async () => { log.push("signOut"); }, needsSignIn: () => false, identity: () => null, cancelSignIn() {} };
+          if (name === "./services/rooms-auth") return { signOut: async () => { log.push("signOut"); }, currentRoomsAccount: async () => null };
           return {};
         }
         if (name.startsWith(".")) return load(path.resolve(path.dirname(file), `${name}.ts`));
@@ -130,7 +132,7 @@ function fixture() {
   const entry = load(path.join(root, "backend", "entry.ts"));
   statsNotify = () => sync.noteLocalWrite("listening-history");
   return {
-    dir, disk, auth, sync, transition, events, calls, uploads, spotifyCalls, roomCalls, names,
+    dir, disk, auth, sync, transition, events, calls, uploads, spotifyCalls, roomCalls, log, names,
     invoke: (name, ...args) => entry.dispatch(name, args),
     statsNotify: () => statsNotify?.(),
     /** The real Replay module sync.ts uses (entry.ts gets a stand-in). */
@@ -398,6 +400,28 @@ test("a room is left before every sign-in, sign-out and data reset, while its ac
     assert.equal(h.roomCalls.length, 2, "sign-out");
     await h.invoke("app:resetData");
     assert.equal(h.roomCalls.length, 3, "reset");
+  } finally { await h.close(); }
+});
+
+test("friends are shut down with the room, before anything signs out, and forgotten with it", async () => {
+  const h = fixture();
+  try {
+    for (const [method, ...args] of [["auth:signUp", "alice", "valid-password-123", "Alice"], ["auth:signOut"], ["auth:signIn", "alice", "password"], ["app:resetData"]]) {
+      h.log.length = 0;
+      await h.invoke(method, ...args);
+      const at = (entry) => h.log.indexOf(entry);
+      assert.ok(at("shutdown") >= 0, `${method} shuts friends down`);
+      assert.ok(at("shutdown start") < at("leave"), `${method}: the two run side by side`);
+      assert.ok(at("room forget") > at("shutdown"), `${method}: the goodbye is waited for`);
+      assert.ok(at("social forget") > at("shutdown"), `${method} forgets the account`);
+      if (at("signOut") >= 0) assert.ok(at("shutdown") < at("signOut"), `${method}: the goodbye goes before the sign-out`);
+    }
+    h.log.length = 0;
+    await h.invoke("auth:continueGuest");
+    assert.ok(h.log.includes("shutdown"), "continuing as a guest shuts friends down");
+    h.log.length = 0;
+    await h.invoke("app:shutdown");
+    assert.ok(h.log.includes("shutdown start"), "closing the app says goodbye");
   } finally { await h.close(); }
 });
 

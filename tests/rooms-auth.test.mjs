@@ -112,9 +112,9 @@ test("when Ritmo's server refuses the Google sign-in, Rooms says so plainly", as
   const h = await fixture();
   try {
     for (const [error, told] of [
-      [{ message: "Unacceptable audience in id_token" }, /Rooms aren't set up for this app's Google sign-in/],
-      [{ message: "fetch failed", name: "AuthRetryableFetchError" }, /Check your connection/],
-      [{ message: "Database error saving new user" }, /Rooms couldn't sign in with your Google account/],
+      [{ message: "Unacceptable audience in id_token" }, /Google sign-in isn't set up on Ritmo's server yet\./],
+      [{ message: "fetch failed", name: "AuthRetryableFetchError" }, /Couldn't reach Ritmo's server\. Check your connection/],
+      [{ message: "Database error saving new user" }, /Ritmo's server couldn't sign in with your Google account/],
     ]) {
       h.reject(error);
       await assert.rejects(h.rooms.roomsAccount("google:1001"), told);

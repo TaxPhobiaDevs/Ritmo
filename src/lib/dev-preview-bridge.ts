@@ -134,6 +134,10 @@ function createEventBus() {
   return { subscribe };
 }
 
+const noSocial = async (): Promise<never> => {
+  throw new Error("Friends aren't available in the preview.");
+};
+
 async function rpc<T = unknown>(method: string, ...params: unknown[]): Promise<T> {
   const res = await fetch(`${PREVIEW_BASE}/rpc`, {
     method: "POST",
@@ -371,6 +375,42 @@ function createDevPreviewApi(platform: string): RitmoApi {
     onRoomState: (cb: (view: RoomView) => void) => subscribe("room:state", cb),
     onRoomEphemeral: (cb: (event: RoomEphemeralEvent) => void) => subscribe("room:ephemeral", cb),
     onRoomInvite: (cb: () => void) => subscribe("room:invite", () => cb()),
+
+    // Friends & chat: always offline and empty here.
+    socialConnect: async () => "offline" as const,
+    socialWatchTyping: async () => undefined,
+    socialSendTyping: async () => undefined,
+    socialBootstrap: async () => ({
+      profile: {
+        userId: "", displayName: "Preview", handle: null, avatarUrl: null, friendCode: "", suggestedHandle: null,
+        showOnline: false, shareListening: false, allowRoomInvites: false,
+      },
+      friends: [], incoming: [], outgoing: [], blocked: [], roomInvites: [],
+    }),
+    socialUpdateProfile: noSocial,
+    socialLookupUser: async () => null,
+    socialSendFriendRequest: noSocial,
+    socialRespondFriendRequest: noSocial,
+    socialRemoveFriend: noSocial,
+    socialBlockUser: noSocial,
+    socialUnblockUser: noSocial,
+    socialHeartbeat: async () => undefined,
+    socialFriendsPresence: async () => [],
+    socialOpenDm: noSocial,
+    socialListConversations: async () => [],
+    socialGetMessages: async () => ({ messages: [], hasMore: false }),
+    socialSendMessage: noSocial,
+    socialEditMessage: noSocial,
+    socialDeleteMessage: noSocial,
+    socialToggleReaction: noSocial,
+    socialMarkRead: async () => undefined,
+    socialCreateSharedPlaylist: noSocial,
+    socialGetSharedPlaylist: async () => null,
+    socialInviteToRoom: noSocial,
+    socialDeclineRoomInvite: noSocial,
+    onSocialEvent: () => () => undefined,
+    socialTakeFriendLink: async () => null,
+    onFriendLink: () => () => undefined,
 
     // Discord RPC (disabled cleanly on iOS/preview)
     discordRpcUpdateConfig: async (): Promise<DiscordRpcStatus> => ({

@@ -987,6 +987,7 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
     const disk = new Map();
     const idTokenCalls = [];
     const displayNameCalls = [];
+    const trail = []; // the goodbyes and sign-outs, in the order the server gets them
     let googleTokenCount = 0;
     const latestTokens = [];
     const warnings = [];
@@ -1090,7 +1091,13 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
               bodyBase64: Buffer.from(JSON.stringify(makeSessionJson())).toString("base64"),
             };
           }
+          if (url.startsWith(`${SUPABASE_URL}/rest/v1/rpc/social_`)) {
+            const fn = url.split("/rpc/")[1];
+            if (fn === "social_heartbeat") trail.push(`heartbeat online=${JSON.parse(bodyStr).p_online}`);
+            return { status: 200, statusText: "OK", headers: { "content-type": "application/json" }, bodyBase64: Buffer.from("[]").toString("base64") };
+          }
           if (url.startsWith(`${SUPABASE_URL}/auth/v1/logout`)) {
+            trail.push("logout");
             return { status: 204, statusText: "No Content", headers: {}, bodyBase64: "" };
           }
           if (url.startsWith(`${SUPABASE_URL}/rest/v1/display_names`)) {
@@ -1118,6 +1125,7 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
       disk,
       idTokenCalls,
       displayNameCalls,
+      trail,
       warnings,
       latestTokens,
       restoreWarn: () => {
@@ -1132,7 +1140,13 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
     {
       const h = await createHarness("ok");
       try {
+        // A guest has no account for friends and chat.
+        await assert.rejects(h.host.dispatch("social:listConversations", []), /need an account/);
         await h.host.dispatch("auth:signInDrive", []);
+        // Without `create`, a Drive account is only looked up: no sign-in to Ritmo's server starts.
+        assert.equal(await h.host.dispatch("social:connect", [false]), "offline");
+        assert.equal(await h.host.dispatch("social:connect", ["yes"]), "offline");
+        assert.equal(h.idTokenCalls.length, 0);
         await h.host.dispatch("room:create", []).catch(() => undefined);
         assert.equal(h.idTokenCalls.length, 1);
         assert.equal(h.idTokenCalls[0].provider, "google");
@@ -1140,13 +1154,19 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
         assert.ok(h.disk.has("rooms-auth.json"), "rooms-auth.json must be flushed to disk");
         assert.equal(h.displayNameCalls.length, 1, "display_names upsert must run when binding Rooms account");
 
+        assert.deepEqual(await h.host.dispatch("social:listConversations", []), []);
+        h.trail.length = 0;
         await h.host.dispatch("auth:signOut", []);
+        assert.deepEqual(h.trail, ["heartbeat online=false", "logout"], "auth:signOut says goodbye while still signed in");
         assert.equal(JSON.parse(h.disk.get("rooms-auth.json") ?? "null"), null, "auth:signOut must clear rooms-auth.json");
 
         await h.host.dispatch("auth:signInDrive", []);
         await h.host.dispatch("room:create", []).catch(() => undefined);
         assert.ok(JSON.parse(h.disk.get("rooms-auth.json") ?? "null")?.sealed);
+        await h.host.dispatch("social:listConversations", []);
+        h.trail.length = 0;
         await h.host.dispatch("app:resetData", []);
+        assert.deepEqual(h.trail, ["heartbeat online=false", "logout"], "app:resetData says goodbye while still signed in");
         assert.equal(JSON.parse(h.disk.get("rooms-auth.json") ?? "null"), null, "app:resetData must clear rooms-auth.json");
       } finally {
         h.restoreWarn();
@@ -1160,7 +1180,7 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
         await h.host.dispatch("auth:signInDrive", []);
         await assert.rejects(
           () => h.host.dispatch("room:create", []),
-          /Rooms aren't set up for this app's Google sign-in on Ritmo's server yet\./
+          /Google sign-in isn't set up on Ritmo's server yet\./
         );
         const signInWarn = h.warnings.find((w) => w.includes("[ritmo] rooms sign-in failed:"));
         assert.ok(signInWarn, `expected safe rooms sign-in warning, got: ${JSON.stringify(h.warnings)}`);

@@ -184,6 +184,7 @@ function computer(google, server, label, { key, from } = {}) {
             moveSpotify: async (from, to) => { spotify.push(`${from}→${to}`); },
           };
           if (name === "./services/apple-music") return { forgetAppleMusic: async () => {}, moveAppleMusic: async () => {} };
+          if (name === "./services/social") return { bindSocialAccount() {}, onSocialEvent() {}, forgetAccount() {}, shutdown: async () => {} };
           if (name === "./services/rooms") return { onRoomChange() {}, onRoomEphemeral() {}, forgetAccount() {}, bindRoomsAccount() {}, leaveRoom: async () => ({}), roomView: () => ({ state: null }), recover: async () => {} };
           return {};
         }
