@@ -8,7 +8,7 @@ import { ensureSocial, watchPresence } from "../lib/social";
 import { useSession } from "../lib/session";
 import { useViewport } from "../lib/viewport";
 import { useSocial } from "../stores/social";
-import { useUI } from "../stores/ui";
+import { useUI, type SocialTab } from "../stores/ui";
 import type { ConversationSummary } from "../types";
 import { ChatThread } from "../components/social/ChatThread";
 import { FriendsPanel, SocialAvatar } from "../components/social/FriendsPanel";
@@ -16,19 +16,25 @@ import { Btn, EmptyState, ErrorState, IconBtn, ListSkeleton } from "../component
 import { SearchField } from "../components/ui/Input";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
 
-/** The compact switch between the two halves of the Social tab. It replaces the view: no history step. */
+/** The compact switch between chats, friends and the Room. It replaces the view: no history step. */
 export function SocialRoomSwitch() {
-  const viewName = useUI((s) => s.view.name);
+  const value = useUI((s) => (s.view.name === "room" ? "room" : s.socialTab));
+  const requests = useSocial((s) => s.incoming.length);
   return (
     <div className="shrink-0 px-4 pt-2 pb-1">
-      <SegmentedControl<"social" | "room">
-        value={viewName === "room" ? "room" : "social"}
-        onChange={(name) => useUI.getState().replaceView({ name })}
+      <SegmentedControl<SocialTab | "room">
+        value={value}
+        onChange={(key) => {
+          if (key !== "room") useUI.setState({ socialTab: key });
+          const name = key === "room" ? "room" : "social";
+          if (useUI.getState().view.name !== name) useUI.getState().replaceView({ name });
+        }}
         options={[
-          { key: "social", label: "Friends & Chat" },
+          { key: "chats", label: "Chats" },
+          { key: "friends", label: "Friends", badge: requests },
           { key: "room", label: "Room" },
         ]}
-        ariaLabel="Friends and chat, or your Room"
+        ariaLabel="Chats, friends or your Room"
         fullWidth
         className="[&_button]:h-11"
       />
@@ -105,8 +111,6 @@ function ChatList({ query, openId }: { query: string; openId?: string }) {
   );
 }
 
-type Tab = "chats" | "friends";
-
 /** The open chat: who it is with, then the thread. */
 function ThreadPane({ conversationId, wide }: { conversationId: string; wide: boolean }) {
   const conversation = useSocial((s) => s.conversations.find((c) => c.id === conversationId));
@@ -133,7 +137,7 @@ function ThreadPane({ conversationId, wide }: { conversationId: string; wide: bo
 }
 
 function Hub({ conversationId, wide }: { conversationId?: string; wide: boolean }) {
-  const [tab, setTab] = useState<Tab>("chats");
+  const tab = useUI((s) => s.socialTab);
   const [query, setQuery] = useState("");
   const requests = useSocial((s) => s.incoming.length);
   const { isCompact } = useViewport();
@@ -141,17 +145,20 @@ function Hub({ conversationId, wide }: { conversationId?: string; wide: boolean 
   const list = (
     <div className={`min-h-0 flex flex-col ${wide ? "w-[300px] shrink-0 border-r border-[var(--border-subtle)]" : "flex-1 min-w-0"}`}>
       <div className="shrink-0 px-3 pt-3 space-y-2">
-        <SegmentedControl<Tab>
-          value={tab}
-          onChange={setTab}
-          options={[
-            { key: "chats", label: "Chats" },
-            { key: "friends", label: "Friends", badge: requests },
-          ]}
-          ariaLabel="Chats or friends"
-          fullWidth
-          className={isCompact ? "[&_button]:h-11" : ""}
-        />
+        {/* On compact, SocialRoomSwitch above the list has these two already. */}
+        {(!isCompact || conversationId) && (
+          <SegmentedControl<SocialTab>
+            value={tab}
+            onChange={(socialTab) => useUI.setState({ socialTab })}
+            options={[
+              { key: "chats", label: "Chats" },
+              { key: "friends", label: "Friends", badge: requests },
+            ]}
+            ariaLabel="Chats or friends"
+            fullWidth
+            className={isCompact ? "[&_button]:h-11" : ""}
+          />
+        )}
         <div className="flex items-center gap-2">
           <SearchField value={query} onChange={setQuery} placeholder="Search" aria-label="Search" containerClassName="flex-1 min-w-0" className="min-h-[44px]" />
           <Btn variant="subtle" className="min-h-[44px]" icon={UserPlus} onClick={() => useUI.getState().openAddFriend()}>

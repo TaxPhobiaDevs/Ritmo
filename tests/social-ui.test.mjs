@@ -81,7 +81,7 @@ async function mount(element, { mode = "account", social = {}, replies = {}, tim
   calls = [];
   answers = { socialConnect: "connecting", ...replies };
   useSession.setState({ mode, userId: "acct" });
-  useUI.setState({ view: { name: "social" }, navPast: [], navFuture: [], addFriend: null, shareDraft: null });
+  useUI.setState({ view: { name: "social" }, navPast: [], navFuture: [], addFriend: null, shareDraft: null, socialTab: "chats" });
   useSocial.setState({ ...initialSocial, ready: true, connection: "connected", profile, ...social }, true);
   const root = createRoot(document.getElementById("root"));
   await act(async () => root.render(element));
@@ -120,14 +120,17 @@ test("five tabs, the last one Social, current on Social and Room; a tap returns 
   }
 });
 
-test("switching between Friends & Chat and Room adds no history step", async () => {
+test("one switch goes between Chats, Friends and Room, with no history step", async () => {
   const h = await mount(React.createElement(SocialRoomSwitch));
   try {
     const past = useUI.getState().navPast;
     await h.press(h.button("Room"));
     assert.equal(useUI.getState().view.name, "room");
-    await h.press(h.button("Friends & Chat"));
-    assert.equal(useUI.getState().view.name, "social");
+    await h.press(h.button("Friends"));
+    assert.deepEqual(useUI.getState().view, { name: "social" });
+    assert.equal(useUI.getState().socialTab, "friends");
+    await h.press(h.button("Chats"));
+    assert.equal(useUI.getState().socialTab, "chats");
     assert.deepEqual(useUI.getState().navPast, past);
   } finally {
     await h.close();

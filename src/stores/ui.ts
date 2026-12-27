@@ -124,6 +124,8 @@ export interface DialogRequest {
 }
 
 /** What "Send to friend" is about to send. */
+export type SocialTab = "chats" | "friends";
+
 export type ShareDraft =
   | { kind: "attachment"; label: string; attachment: SocialAttachment }
   | { kind: "playlist"; label: string; tracks: Track[] };
@@ -159,6 +161,8 @@ export interface UIState {
   shareDraft: ShareDraft | null;
   /** the "Add friend" window is open, with this in its field */
   addFriend: { query: string } | null;
+  /** The list Social shows. */
+  socialTab: SocialTab;
   /** Count of currently open Portal modals (registered via Modal / pushModal).
       Used to lock global keyboard shortcuts and fullscreen idle timers. */
   activeModals: number;
@@ -275,6 +279,7 @@ export const useUI = create<UIState>((set, get) => ({
   playlistPicker: null,
   shareDraft: null,
   addFriend: null,
+  socialTab: "chats",
   activeModals: 0,
   tintThumb: null,
   collectionHero: false,
