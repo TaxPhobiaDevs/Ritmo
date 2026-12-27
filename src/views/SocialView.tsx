@@ -10,6 +10,7 @@ import { useViewport } from "../lib/viewport";
 import { useSocial } from "../stores/social";
 import { useUI } from "../stores/ui";
 import type { ConversationSummary } from "../types";
+import { ChatThread } from "../components/social/ChatThread";
 import { FriendsPanel, SocialAvatar } from "../components/social/FriendsPanel";
 import { Btn, EmptyState, ErrorState, IconBtn, ListSkeleton } from "../components/primitives";
 import { SearchField } from "../components/ui/Input";
@@ -106,9 +107,12 @@ function ChatList({ query, openId }: { query: string; openId?: string }) {
 
 type Tab = "chats" | "friends";
 
-/** The open chat. Only its header for now: the thread goes in the empty area. */
-function ThreadPane({ conversationId, back }: { conversationId: string; back: boolean }) {
-  const peer = useSocial((s) => s.conversations.find((c) => c.id === conversationId)?.peer);
+/** The open chat: who it is with, then the thread. */
+function ThreadPane({ conversationId, wide }: { conversationId: string; wide: boolean }) {
+  const conversation = useSocial((s) => s.conversations.find((c) => c.id === conversationId));
+  // Narrower than side by side, TopBar's back button does it wherever it has somewhere to go.
+  const back = useUI((s) => !wide && s.navPast.length === 0);
+  const peer = conversation?.peer;
   return (
     <section aria-label={peer ? `Chat with ${peer.displayName}` : "Chat"} className="flex-1 min-w-0 min-h-0 flex flex-col">
       <header className="h-14 shrink-0 flex items-center gap-3 px-3 border-b border-[var(--border-subtle)]">
@@ -117,17 +121,13 @@ function ThreadPane({ conversationId, back }: { conversationId: string; back: bo
             icon={ArrowLeft}
             title="Back to chats"
             className="min-w-[44px] min-h-[44px] grid place-items-center"
-            onClick={() => {
-              const ui = useUI.getState();
-              if (ui.navPast.length) ui.goBack();
-              else ui.replaceView({ name: "social" });
-            }}
+            onClick={() => useUI.getState().replaceView({ name: "social" })}
           />
         )}
         {peer && <SocialAvatar person={peer} />}
         <h2 className="min-w-0 text-[15px] font-bold text-ink-hi truncate">{peer?.displayName ?? "Chat"}</h2>
       </header>
-      <div className="flex-1 min-h-0" />
+      {conversation ? <ChatThread conversation={conversation} /> : <div className="flex-1 min-h-0" />}
     </section>
   );
 }
@@ -165,7 +165,7 @@ function Hub({ conversationId, wide }: { conversationId?: string; wide: boolean 
     </div>
   );
 
-  const thread = conversationId && <ThreadPane key={conversationId} conversationId={conversationId} back={!wide} />;
+  const thread = conversationId && <ThreadPane key={conversationId} conversationId={conversationId} wide={wide} />;
   if (!wide) return thread || list;
   return (
     <div className="flex-1 min-h-0 flex">

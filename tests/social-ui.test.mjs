@@ -40,6 +40,10 @@ const { outputFiles } = await build({
       `export { useUI } from "./src/stores/ui";`,
       `export { useSocial, initialSocial } from "./src/stores/social";`,
       `export { useSession } from "./src/lib/session";`,
+      `export { ChatThread, messageMenuItems } from "./src/components/social/ChatThread";`,
+      `export { ChatAttachmentCard } from "./src/components/social/ChatAttachmentCard";`,
+      `export { SharedPlaylistModal } from "./src/components/social/SharedPlaylistModal";`,
+      `export { useLibrary } from "./src/stores/library";`,
     ].join("\n"),
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
     loader: "tsx",
@@ -50,12 +54,12 @@ const { outputFiles } = await build({
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession } = module.exports;
+const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary } = module.exports;
 
 const SAM = { userId: "sam", displayName: "Sam", handle: "sam", avatarUrl: null };
 const profile = { userId: "me", displayName: "Me", handle: null, avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: null, showOnline: true, shareListening: true, allowRoomInvites: true };
 
-async function mount(element, { mode = "account", social = {} } = {}) {
+async function mount(element, { mode = "account", social = {}, replies = {} } = {}) {
   const dom = new JSDOM("<div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
@@ -63,7 +67,7 @@ async function mount(element, { mode = "account", social = {} } = {}) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   window.ritmo = bridge;
   calls = [];
-  answers = { socialConnect: "connecting" };
+  answers = { socialConnect: "connecting", ...replies };
   useSession.setState({ mode, userId: "acct" });
   useUI.setState({ view: { name: "social" }, navPast: [], navFuture: [], addFriend: null });
   useSocial.setState({ ...initialSocial, ready: true, connection: "connected", profile, ...social }, true);
@@ -172,6 +176,134 @@ test("Join shows only when the friend's room has a code to give", async () => {
     assert.ok(!h.button("Join"));
     await h.run(() => useSocial.setState({ presence: inRoom("ABC123") }));
     assert.ok(h.button("Join"));
+  } finally {
+    await h.close();
+  }
+});
+
+const message = (over = {}) => ({ id: "m1", conversationId: "c1", senderId: "sam", body: "hi", attachment: null, replyTo: null, reactions: {}, createdAtMs: 1, updatedAtMs: 1, editedAtMs: null, deletedAtMs: null, ...over });
+const chat = (over = {}) => ({ id: "c1", kind: "dm", peer: SAM, canMessage: true, unreadCount: 0, peerLastReadAtMs: null, lastMessageId: null, lastMessagePreview: null, lastMessageAtMs: null, lastMessageSenderId: null, ...over });
+const threadOf = (...items) => ({ threads: { c1: { items, hasMore: false, loadingOlder: false } }, conversations: [chat()] });
+const track = { id: "dQw4w9WgXcQ", title: "Song", artist: "Band", thumb: "", duration: 100 };
+
+test("the message menu: own, someone else's, deleted", () => {
+  const labels = (m, mine) => messageMenuItems(m, { mine, canMessage: true, onReply() {}, onEdit() {} }).map((i) => i.label);
+  assert.deepEqual(labels(message(), true), ["Reply", "React", "Copy text", "Edit", "Delete"]);
+  assert.deepEqual(labels(message(), false), ["Reply", "React", "Copy text"]);
+  assert.deepEqual(labels(message({ deletedAtMs: 2, body: null }), true), []);
+});
+
+test("message text and names are only ever text", async () => {
+  const bad = "<img src=x onerror=alert(1)>";
+  const social = threadOf(message({ body: bad, replyTo: { id: "m0", senderId: "sam", preview: bad } }));
+  const conversation = chat({ peer: { ...SAM, displayName: bad } });
+  const h = await mount(React.createElement(ChatThread, { conversation }), { social });
+  try {
+    assert.ok(h.text().includes(bad));
+    assert.equal(h.$$("img").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Enter while an IME is composing sends nothing", async () => {
+  const h = await mount(React.createElement(ChatThread, { conversation: chat() }), { social: threadOf(), replies: { socialSendMessage: message({ senderId: "me" }) } });
+  try {
+    const field = h.$$("textarea")[0];
+    await h.run(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(field, "nihon");
+      field.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    const enter = (isComposing) => h.run(() => field.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", isComposing, bubbles: true, cancelable: true })));
+    const sends = () => calls.filter(([n]) => n === "socialSendMessage").length;
+    await enter(true);
+    assert.equal(sends(), 0);
+    await enter(false);
+    assert.equal(sends(), 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("losing canMessage hides the composer and keeps the history", async () => {
+  function Live() {
+    const conversation = useSocial((s) => s.conversations[0]);
+    return React.createElement(ChatThread, { conversation });
+  }
+  const h = await mount(React.createElement(Live), { social: threadOf(message({ body: "old words" })) });
+  try {
+    assert.equal(h.$$("textarea").length, 1);
+    await h.run(() => useSocial.setState({ conversations: [chat({ canMessage: false })] }));
+    assert.equal(h.$$("textarea").length, 0);
+    assert.ok(h.text().includes("You can't message this person"));
+    assert.ok(h.text().includes("old words"));
+  } finally {
+    await h.close();
+  }
+});
+
+const invite = (expiresAtMs) => ({ kind: "room_invite", inviteId: "i", code: "ABC123", title: "Late night", hostName: "Sam", track: null, expiresAtMs });
+
+test("an expired invite has no Join, and one expires on its own", async () => {
+  const h = await mount(React.createElement(ChatAttachmentCard, { attachment: invite(Date.now() - 1), mine: false }));
+  try {
+    assert.ok(h.text().includes("Expired"));
+    assert.ok(!h.button("Join"));
+  } finally {
+    await h.close();
+  }
+  const soon = await mount(React.createElement(ChatAttachmentCard, { attachment: invite(Date.now() + 40), mine: false }));
+  try {
+    assert.ok(soon.button("Join"));
+    await act(() => new Promise((r) => setTimeout(r, 120)));
+    assert.ok(!soon.button("Join"));
+  } finally {
+    await soon.close();
+  }
+});
+
+test("every kind of attachment renders, and an empty message says so", async () => {
+  const kinds = [
+    [{ kind: "track", track }, "Song"],
+    [{ kind: "album", browseId: "b1", title: "The Album", artist: "Band", thumb: "" }, "The Album"],
+    [{ kind: "artist", browseId: "b2", name: "The Artist", thumb: "" }, "The Artist"],
+    [{ kind: "yt_playlist", browseId: "b3", title: "Mix", thumb: "" }, "Mix"],
+    [{ kind: "playlist_snapshot", shareId: "s", name: "Road trip", trackCount: 2, totalDurationSec: 200, coverThumbs: [] }, "Road trip"],
+    [{ kind: "podcast", browseId: "b4", title: "Talk", author: "Host", thumb: "" }, "Talk"],
+    [invite(Date.now() + 60_000), "Late night"],
+    [{ kind: "replay_snapshot", periodLabel: "December", totalMs: 3_600_000, plays: 3, topTrack: null, topArtist: null, topAlbum: null }, "December"],
+  ];
+  const items = kinds.map(([attachment], i) => message({ id: `m${i}`, body: null, attachment }));
+  items.push(message({ id: "none", body: null }));
+  const h = await mount(React.createElement(ChatThread, { conversation: chat() }), { social: threadOf(...items) });
+  try {
+    for (const [, words] of kinds) assert.ok(h.text().includes(words), words);
+    assert.ok(h.text().includes("Can't show this message"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("a playlist that is gone says so", async () => {
+  const h = await mount(React.createElement(SharedPlaylistModal, { shareId: "s", onClose() {} }));
+  try {
+    assert.ok(h.text().includes("This playlist is no longer available"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("pressing Save twice saves one playlist", async () => {
+  const data = { shareId: "s", name: "Road trip", tracks: [track], coverThumbs: [], trackCount: 1, totalDurationSec: 100 };
+  const h = await mount(React.createElement(SharedPlaylistModal, { shareId: "s", onClose() {} }), { replies: { socialGetSharedPlaylist: data } });
+  try {
+    const before = useLibrary.getState().playlists.length;
+    const save = h.button("Save to library");
+    await h.run(() => {
+      save.click();
+      save.click();
+    });
+    assert.equal(useLibrary.getState().playlists.length, before + 1);
   } finally {
     await h.close();
   }

@@ -46,7 +46,7 @@ export async function friendAction(ask: () => Promise<unknown>, fallback: string
   }
 }
 
-async function join(code: string): Promise<void> {
+export async function join(code: string): Promise<void> {
   const result = await joinRoom(code);
   if (result.ok) useUI.getState().navigate({ name: "room" });
   else if (result.error) useUI.getState().toast(result.error, "error");
