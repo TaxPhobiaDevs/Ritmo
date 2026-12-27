@@ -426,7 +426,56 @@ test("a switch or a handle the server refuses goes back", async () => {
     assert.equal(patches.length, 1, "nothing is saved while typing");
     await h.press(save());
     assert.deepEqual(patches[1], { handle: "new_name" });
-    assert.equal(input.value, "me_1");
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
+const typeHandle = (input, v) => act(async () => {
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, v);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+});
+
+test("a refused handle stays typed, and an emptied one removes the handle", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE, connection: "connected" }, true);
+  const h = await mount();
+  const patches = [];
+  window.ritmo.socialUpdateProfile = async (patch) => {
+    patches.push(patch);
+    if (patch.handle) throw new Error("That name is taken");
+    return { ...PROFILE, handle: null };
+  };
+  try {
+    const input = () => h.$("input[aria-label='Handle']");
+    const save = () => [...h.row("Handle").querySelectorAll("button")].find((b) => b.textContent === "Save");
+    await typeHandle(input(), "taken_name");
+    await h.press(save());
+    assert.equal(input().value, "taken_name");
+    await typeHandle(input(), "");
+    await h.press(save());
+    assert.deepEqual(patches.at(-1), { handle: "" });
+    assert.equal(useSocial.getState().profile.handle, null);
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
+test("two quick switches end on the last choice", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE, connection: "connected" }, true);
+  const h = await mount();
+  // A server that answers in the order it likes, with what it holds after each change.
+  let held = { ...PROFILE };
+  const waiting = [];
+  window.ritmo.socialUpdateProfile = (patch) => new Promise((resolve) => waiting.push(() => resolve((held = { ...held, ...patch }))));
+  try {
+    const toggle = () => h.row("Allow Room invites").querySelector("[role=switch]");
+    await h.press(toggle());
+    await h.press(toggle());
+    while (waiting.length) await act(async () => waiting.pop()());
+    assert.equal(useSocial.getState().profile.allowRoomInvites, true);
+    assert.equal(held.allowRoomInvites, true);
   } finally {
     useSocial.setState(initialSocial, true);
     await h.close();

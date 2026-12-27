@@ -233,6 +233,11 @@ function Composer({ conversation, loaded, replyTo, editing, done, edited, sent }
   const field = useRef<HTMLTextAreaElement>(null);
   const song = usePlayer((s) => s.queue[s.index]);
   const inRoom = useRoom((s) => !!s.view.state);
+  const [inviting, setInviting] = useState(false);
+  const invite = (): void => {
+    setInviting(true);
+    void inviteFriend(peer.userId).finally(() => setInviting(false));
+  };
   const shareable = song ? socialTrack(song) : null;
 
   const write = (value: string): void => {
@@ -340,7 +345,7 @@ function Composer({ conversation, loaded, replyTo, editing, done, edited, sent }
           >
             <ListMusic className="w-4 h-4" />
           </button>
-          {inRoom && <IconBtn icon={UserPlus} title="Invite to Room" className={action} onClick={() => void inviteFriend(peer.userId)} />}
+          {inRoom && <IconBtn icon={UserPlus} title="Invite to Room" className={action} disabled={inviting} onClick={invite} />}
         </fieldset>
       </div>
       <div className="flex items-end gap-2">

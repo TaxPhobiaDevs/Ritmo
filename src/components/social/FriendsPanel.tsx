@@ -3,10 +3,11 @@
  * Also the pieces the other Social screens share: the avatar with its status dot, and friendAction.
  */
 import { MoreHorizontal, Users } from "lucide-react";
-import { joinRoom } from "../../lib/rooms";
+import { askToJoin, joinRoom } from "../../lib/rooms";
 import { openChat, resyncSocial } from "../../lib/social";
 import { requireBridge } from "../../lib/bridge";
 import { ipcMessage } from "../../lib/spotify";
+import { useRoom } from "../../stores/room";
 import { useSocial } from "../../stores/social";
 import { useUI } from "../../stores/ui";
 import type { FriendPresence, SocialPerson } from "../../types";
@@ -47,9 +48,13 @@ export async function friendAction(ask: () => Promise<unknown>, fallback: string
 }
 
 export async function join(code: string): Promise<void> {
-  const result = await joinRoom(code);
-  if (result.ok) useUI.getState().navigate({ name: "room" });
-  else if (result.error) useUI.getState().toast(result.error, "error");
+  const here = useRoom.getState().view.state?.code;
+  const go = async (): Promise<void> => {
+    // joinRoom says why it failed.
+    if (here === code || (await joinRoom(code)).ok) useUI.getState().navigate({ name: "room" });
+  };
+  if (here && here !== code) askToJoin(code, () => void go());
+  else await go();
 }
 
 function friendMenu(friend: SocialPerson, x: number, y: number): void {

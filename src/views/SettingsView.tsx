@@ -698,36 +698,55 @@ function AccountPane() {
 
 type ProfilePatch = Parameters<RitmoApi["socialUpdateProfile"]>[0];
 
-/** Saves a friends setting, shown at once; put back if the server refuses. */
+// One request at a time, so the server applies the choices in the order they were made.
+let saving: Promise<unknown> = Promise.resolve();
+let saves = 0;
+/** Per setting with a save on its way: which save is the newest, and what the server last took. */
+const onWay: Partial<Record<keyof ProfilePatch, { newest: number; kept: unknown }>> = {};
+
+/** Saves a friends setting. Switches show at once and go back if refused; the handle waits for the answer. */
 async function saveProfile(patch: ProfilePatch): Promise<boolean> {
   const before = useSocial.getState().profile;
   if (!before) return false;
+  const mine = ++saves;
+  const keys = Object.keys(patch) as (keyof ProfilePatch)[];
   // A late answer must not land under another account.
-  const put = (profile: SocialProfile): void => {
-    if (useSocial.getState().profile?.userId === before.userId) useSocial.setState({ profile });
-  };
-  put({ ...before, ...patch });
-  try {
-    put(await requireBridge().socialUpdateProfile(patch));
-    return true;
-  } catch (err) {
+  const put = (change: Partial<SocialProfile>): void => {
     const now = useSocial.getState().profile;
-    // Only what this asked for goes back: another switch may have been saved meanwhile.
-    if (now) put({ ...now, ...Object.fromEntries(Object.keys(patch).map((k) => [k, before[k as keyof ProfilePatch]])) });
+    if (now?.userId === before.userId) useSocial.setState({ profile: { ...now, ...change } });
+  };
+  for (const k of keys) onWay[k] = { newest: mine, kept: onWay[k] ? onWay[k].kept : before[k] };
+  if (patch.handle === undefined) put(patch as Partial<SocialProfile>);
+  const ask = saving.then(() => requireBridge().socialUpdateProfile(patch));
+  saving = ask.catch(() => undefined);
+  let ok = false;
+  try {
+    const answer = await ask;
+    ok = true;
+    for (const k of keys) onWay[k]!.kept = answer[k];
+    // An older answer doesn't know the newer choices: take only what it was asked for.
+    put(mine === saves ? answer : Object.fromEntries(keys.map((k) => [k, answer[k]])));
+  } catch (err) {
     useUI.getState().toast(ipcMessage(err, "Couldn't save it"), "error");
-    return false;
   }
+  for (const k of keys) {
+    if (onWay[k]?.newest !== mine) continue;
+    if (!ok && patch.handle === undefined) put({ [k]: onWay[k]!.kept });
+    delete onWay[k];
+  }
+  return ok;
 }
 
 function HandleField({ profile }: { profile: SocialProfile }) {
   const [value, setValue] = useState(profile.handle ?? "");
   const [busy, setBusy] = useState(false);
-  const changed = value !== "" && normalizeHandle(value) !== profile.handle;
-  const problem = changed ? handleProblem(value) : null;
+  // Emptied, it can be saved: that removes the handle.
+  const changed = normalizeHandle(value) !== (profile.handle ?? "");
+  const problem = changed && value.trim() ? handleProblem(value) : null;
   const save = async (): Promise<void> => {
     if (!changed || problem || busy) return;
     setBusy(true);
-    if (!(await saveProfile({ handle: normalizeHandle(value) }))) setValue(profile.handle ?? "");
+    await saveProfile({ handle: normalizeHandle(value) });
     setBusy(false);
   };
   return (

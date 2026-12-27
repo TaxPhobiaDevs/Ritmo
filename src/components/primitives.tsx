@@ -240,7 +240,9 @@ export function IconBtn({
   onClick,
   className = "",
   size = "md",
+  disabled,
 }: {
+  disabled?: boolean;
   icon: LucideIcon;
   title: string;
   /** Suppress native browser title tooltip when wrapped in custom <Tooltip>. */
@@ -256,6 +258,7 @@ export function IconBtn({
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       title={suppressNativeTitle ? undefined : title}
       aria-label={title}
       className={`${dim} rounded-lg transition-all active:scale-90 ${className} ${

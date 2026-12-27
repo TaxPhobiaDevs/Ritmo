@@ -135,10 +135,10 @@ export function AddFriendModal() {
             <div className="font-display text-[24px] font-extrabold tracking-[0.16em] text-ink-hi mt-3 select-all">{formatFriendCode(code)}</div>
             {profile?.handle && <div className="text-[12.5px] text-ink-dim select-all">@{profile.handle}</div>}
             <div className="grid grid-cols-2 gap-2 mt-3 w-full">
-              <Btn variant="subtle" className="min-h-[44px]" icon={Copy} onClick={() => copy(formatFriendCode(code), "Friend code")}>
+              <Btn variant="subtle" className="min-h-[44px] !px-2 whitespace-nowrap" icon={Copy} onClick={() => copy(formatFriendCode(code), "Friend code")}>
                 Copy code
               </Btn>
-              <Btn variant="subtle" className="min-h-[44px]" icon={Link2} onClick={() => copy(friendLink(code), "Friend link")}>
+              <Btn variant="subtle" className="min-h-[44px] !px-2 whitespace-nowrap" icon={Link2} onClick={() => copy(friendLink(code), "Friend link")}>
                 Copy link
               </Btn>
             </div>

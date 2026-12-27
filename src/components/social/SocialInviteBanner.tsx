@@ -1,6 +1,6 @@
 /** A friend's invite to their Room, in the banner stack: the newest first. */
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, Radio } from "lucide-react";
+import { ChevronLeft, ChevronRight, Radio, X } from "lucide-react";
 import { askToJoin } from "../../lib/rooms";
 import { acceptRoomInvite, declineRoomInvite, openChat } from "../../lib/social";
 import { inRoom } from "../../stores/room";
@@ -15,7 +15,9 @@ export function SocialInviteBanner() {
   const invites = useSocial((s) => s.roomInvites);
   const [picked, setPicked] = useState<string | null>(null);
   const [, expired] = useState(0);
-  const live = invites.filter((i) => i.expiresAtMs > Date.now()).sort((a, b) => b.expiresAtMs - a.expiresAtMs);
+  // Hidden here only: the invite isn't declined, and stays in the chat.
+  const [hidden, setHidden] = useState<string[]>([]);
+  const live = invites.filter((i) => i.expiresAtMs > Date.now() && !hidden.includes(i.inviteId)).sort((a, b) => b.expiresAtMs - a.expiresAtMs);
   const nextEnd = live.length ? live[live.length - 1].expiresAtMs : 0;
 
   useEffect(() => {
@@ -39,8 +41,9 @@ export function SocialInviteBanner() {
       <SoftShadow shadows={POPOVER_SHADOW} radius={16} />
       <div className="flex items-center justify-between gap-2">
         <Badge icon={Radio}>Room invite</Badge>
+        <div className="flex items-center gap-0.5 text-[11px] text-ink-faint tabular-nums">
         {live.length > 1 && (
-          <div className="flex items-center gap-0.5 text-[11px] text-ink-faint tabular-nums">
+          <>
             <button type="button" aria-label="Previous invite" className={ARROW} onClick={() => step(-1)}>
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
@@ -50,8 +53,12 @@ export function SocialInviteBanner() {
             <button type="button" aria-label="Next invite" className={ARROW} onClick={() => step(1)}>
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
-          </div>
+          </>
         )}
+          <button type="button" aria-label="Hide invite" className={ARROW} onClick={() => setHidden((h) => [...h, invite.inviteId])}>
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
       <div className="flex items-center gap-2.5">
         <SocialAvatar person={invite.inviter} />

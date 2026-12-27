@@ -88,7 +88,7 @@ function Picker({ draft }: { draft: ShareDraft }) {
   );
 
   return (
-    <Modal open onClose={close} title="Send to friend" subtitle={draft.label} size="custom" className="w-[min(380px,calc(100vw-32px))]">
+    <Modal open onClose={close} title="Send to friend" subtitle={draft.label} size="custom" className="w-[min(360px,calc(100vw-48px))]">
       {!signedIn ? (
         empty("Sign in to send music to your friends", "Sign in with Google", () => useUI.getState().openSettings("account"))
       ) : !ready ? (

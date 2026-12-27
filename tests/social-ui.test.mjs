@@ -733,3 +733,60 @@ test("a member row shows the action for the relation, and presence doesn't redra
     await h.close();
   }
 });
+
+test("Join on a card only goes to the room you're in, asks from another one, and fails with one toast", async () => {
+  const card = () => React.createElement(ChatAttachmentCard, { attachment: invite(Date.now() + 60_000), mine: false });
+  const code = invite(0).code;
+  const h = await mount(card(), { replies: { roomJoin: () => { throw new Error("Room is full"); } } });
+  try {
+    await h.run(() => useRoom.setState(inARoom({ code })));
+    await h.press(h.button("Join"));
+    assert.equal(calls.filter(([n]) => n === "roomJoin").length, 0);
+    assert.equal(useUI.getState().view.name, "room");
+    await h.run(() => useRoom.setState(inARoom()));
+    await h.press(h.button("Join"));
+    assert.equal(calls.filter(([n]) => n === "roomJoin").length, 0);
+    assert.equal(useUI.getState().dialog.title, `Join room ${code}?`);
+    noRoom();
+    useUI.setState({ toasts: [], dialog: null });
+    await h.press(h.button("Join"));
+    assert.equal(calls.filter(([n]) => n === "roomJoin").length, 1);
+    assert.equal(useUI.getState().toasts.length, 1);
+  } finally {
+    useUI.setState({ dialog: null, toasts: [] });
+    noRoom();
+    await h.close();
+  }
+});
+
+test("Hide puts an invite away here without declining it", async () => {
+  noRoom();
+  const h = await mount(React.createElement(SocialInviteBanner), { social: { roomInvites: [roomInvite("a", 60_000)] } });
+  try {
+    await h.press(h.button("Hide invite"));
+    assert.equal(h.text(), "");
+    assert.equal(useSocial.getState().roomInvites.length, 1);
+    assert.equal(calls.filter(([n]) => n.startsWith("social")).length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Invite to Room waits for its own answer", async () => {
+  const h = await mount(React.createElement(ChatThread, { conversation: chat() }), { social: threadOf(), replies: { socialInviteToRoom: () => new Promise(() => {}) } });
+  try {
+    await h.run(() => useRoom.setState(inARoom()));
+    await h.press(h.button("Invite to Room"));
+    assert.ok(h.button("Invite to Room").disabled);
+    await h.press(h.button("Invite to Room"));
+    assert.equal(calls.filter(([n]) => n === "socialInviteToRoom").length, 1);
+  } finally {
+    noRoom();
+    await h.close();
+  }
+});
+
+test("Send to friend and Add friend have the same width", () => {
+  const width = (file) => readFileSync(new URL(`../src/components/social/${file}.tsx`, import.meta.url), "utf8").match(/title="(?:Send to friend|Add friend)"[^>]*className="(w-[^"]+)"/)[1];
+  assert.equal(width("ShareToFriendModal"), width("AddFriendModal"));
+});

@@ -19,7 +19,7 @@ import { visibleActivity } from "./visualActivity";
 import { usePlayer } from "../stores/player";
 import { useRoom } from "../stores/room";
 import { applyMessageEvent, applyRead, initialSocial, mergePage, messagePreview, upsertMessage, useSocial, type SocialState } from "../stores/social";
-import { useUI, type ShareDraft } from "../stores/ui";
+import { useUI, type ShareDraft, type View } from "../stores/ui";
 import type { ChatMessage, RoomFriendInvite, SocialAttachment, SocialConnectionState, SocialEvent } from "../types";
 
 const PRESENCE_EVERY_MS = 45_000;
@@ -655,11 +655,17 @@ export function listenForSocial(): () => void {
     const { mode, userId } = useSession.getState();
     const now = `${mode}:${userId}`;
     if (now === account) return;
+    const leaving = account.startsWith("account:");
     account = now;
     forget();
     // The chat and the windows that were open are the previous account's.
     useUI.setState({ shareDraft: null, addFriend: null });
     if (activeConversationId()) useUI.getState().replaceView({ name: "social" });
+    if (leaving) {
+      const keep = (e: { view: View }): boolean => e.view.name !== "social" || !e.view.param;
+      const { navPast, navFuture } = useUI.getState();
+      useUI.setState({ navPast: navPast.filter(keep), navFuture: navFuture.filter(keep), dialog: null, contextMenu: null });
+    }
     if (mode !== "account") return;
     resumeSocial();
     void takeFriendLink();
@@ -675,7 +681,11 @@ export function listenForSocial(): () => void {
       if (p.playing !== prev.playing || p.queue[p.index]?.id !== prev.queue[prev.index]?.id) songChanged();
     }),
     useRoom.subscribe((r, prev) => {
-      if (r.view.state?.code !== prev.view.state?.code) updateInvites();
+      const code = r.view.state?.code;
+      if (code === prev.view.state?.code) return;
+      updateInvites();
+      // Joining signed this account in to the server: friends can connect now, still without creating one.
+      if (code && social().connection === "offline") resumeSocial();
     }),
     useUI.subscribe((ui, prev) => {
       const open = conversationIn(ui.view);

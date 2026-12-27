@@ -6,7 +6,7 @@ export function NoticeStack({ children }: { children: ReactNode }) {
   const { isCompact } = useViewport();
   return (
     <div
-      className={`fixed z-banner flex flex-col gap-3 pointer-events-none [&>*]:pointer-events-auto ${isCompact ? "[&>*]:!w-full" : "items-end"}`}
+      className={`fixed z-banner flex flex-col gap-3 pointer-events-none [&>*]:pointer-events-auto ${isCompact ? "items-center [&>*]:!w-full [&>*]:max-w-[420px]" : "items-end"}`}
       style={{
         top: "calc(72px + var(--safe-top))",
         right: isCompact ? "max(12px, var(--safe-right))" : "max(20px, var(--safe-right))",

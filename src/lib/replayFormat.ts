@@ -1,5 +1,6 @@
 /** Replay's numbers and days, worded and counted the same everywhere. */
 import type { JournalEntry } from "./recs/taste";
+import type { Track } from "../types";
 
 /** "week" is the listening journal's last seven days; the rest come from the stats buckets (backend/services/stats). */
 export type ReplayPeriod = "week" | "month" | "lastMonth" | "year" | "all";
@@ -92,6 +93,25 @@ export function creditNames(line: string): string[] {
     .map((n) => n.trim())
     .filter(Boolean);
   return names.length ? names : [line.trim()];
+}
+
+/**
+ * The top song, artist and album that may leave this computer: only ones a song
+ * that isn't a file here backs. `tracks` are Replay's songs, best first.
+ */
+export function sharedTops<A extends { name: string }, B extends { name: string; artist?: string }>(
+  tracks: Track[],
+  artists: A[],
+  albums: B[],
+): { track: Track | undefined; artist: A | undefined; album: B | undefined } {
+  const online = tracks.filter((t) => !t.id.startsWith("local:") && !t.localPath);
+  const low = (s: string | undefined): string => (s ?? "").trim().toLowerCase();
+  const backed = new Set(online.flatMap((t) => [t.artist, ...creditNames(t.artist)].map(low)));
+  return {
+    track: online[0],
+    artist: artists.find((a) => backed.has(low(a.name))),
+    album: albums.find((al) => online.some((t) => low(t.album) === low(al.name) && low(t.artist) === low(al.artist))),
+  };
 }
 
 type ArtistRow = ReplayData["artists"][number];

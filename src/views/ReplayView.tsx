@@ -44,6 +44,7 @@ import {
   type CalendarDay,
   type ReplayData,
   type ReplayPeriod,
+  sharedTops,
 } from "../lib/replayFormat";
 import { peekArtistMeta, resolveArtistMeta } from "../stores/artistMeta";
 import { useJournal } from "../stores/journal";
@@ -360,6 +361,9 @@ export function ReplayView() {
 
   const topSong = data?.tracks[0];
   const topAlbum = data?.albums[0];
+  // What a friend may be sent: nothing only this computer's files back.
+  const sent = sharedTops(topTracks, artists, data?.albums ?? []);
+  const sentSong = data?.tracks.find((t) => t.id === sent.track?.id);
   const colors = useCoverColors(topSong?.thumb);
   const label = periodLabel(period, data);
 
@@ -420,9 +424,9 @@ export function ReplayView() {
             periodLabel: label,
             totalMs: data.totalMs,
             plays: data.plays,
-            topTrack: topSong ? { title: shortTitle(topSong.title), artist: topSong.artist, thumb: topSong.thumb } : null,
-            topArtist: artists[0] ? { name: artists[0].name, thumb: artistThumb(artists[0]) } : null,
-            topAlbum: topAlbum ? { name: topAlbum.name, artist: topAlbum.artist, thumb: albumThumb(topAlbum) } : null,
+            topTrack: sentSong ? { title: shortTitle(sentSong.title), artist: sentSong.artist, thumb: sentSong.thumb } : null,
+            topArtist: sent.artist ? { name: sent.artist.name, thumb: artistThumb(sent.artist) } : null,
+            topAlbum: sent.album ? { name: sent.album.name, artist: sent.album.artist, thumb: albumThumb(sent.album) } : null,
           })}
           onClose={() => setSharing(false)}
           fileName={`Ritmo Replay — ${label}`}

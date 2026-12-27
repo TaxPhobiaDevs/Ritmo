@@ -732,3 +732,28 @@ test("a friend link opens Add friend with its text and asks for nothing; a guest
   assert.deepEqual(h.m.useUI.getState().addFriend, { query: "@sam_1" });
   h.stop();
 });
+
+test("joining a Room connects someone who never opened Social, without creating an account", async () => {
+  const h = await setup({ state: "offline", session: { mode: "account", kind: "drive", userId: "google:1" } });
+  const before = h.count("socialConnect");
+  h.m.useRoom.setState({ view: { state: { code: "ABC235", members: [], queue: [], track: null }, me: ME, offsetMs: 0 } });
+  await settle();
+  assert.equal(h.count("socialConnect"), before + 1);
+  assert.ok(h.calls.filter((c) => c[0] === "socialConnect").every((c) => c[1] !== true));
+  h.stop();
+});
+
+test("another account finds no chat of the last one in history, and no dialog or menu", async () => {
+  const h = await setup();
+  const ui = () => h.m.useUI.getState();
+  ui().navigate({ name: "social", param: CHAT });
+  ui().navigate({ name: "home" });
+  ui().navigate({ name: "social", param: CHAT2 });
+  ui().goBack();
+  ui().openDialog({ title: "Remove Sam?", body: "", confirmLabel: "Remove", onConfirm: () => {} });
+  ui().openContextMenu(1, 1, [{ label: "Message", action: () => {} }]);
+  await h.become({ mode: "account", userId: "acct-b" });
+  assert.deepEqual([...ui().navPast, ...ui().navFuture].filter((e) => e.view.name === "social" && e.view.param), []);
+  assert.deepEqual([ui().dialog, ui().contextMenu], [null, null]);
+  h.stop();
+});
