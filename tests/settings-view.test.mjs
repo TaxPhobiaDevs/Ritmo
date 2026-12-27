@@ -31,6 +31,7 @@ const { outputFiles } = await build({
       `export { usePanelLayout } from "./src/stores/panelLayout";`,
       `export { useUI } from "./src/stores/ui";`,
       `export { useSession } from "./src/lib/session";`,
+      `export { useSocial, initialSocial } from "./src/stores/social";`,
       `export { MoveToDrive } from "./src/components/MoveToDrive";`,
     ].join("\n"),
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
@@ -42,7 +43,7 @@ const { outputFiles } = await build({
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { SettingsView, useSettings, usePanelLayout, useUI, useSession, MoveToDrive } = module.exports;
+const { SettingsView, useSettings, usePanelLayout, useUI, useSession, MoveToDrive, useSocial, initialSocial } = module.exports;
 
 globalThis.ResizeObserver = class {
   observe() {}
@@ -357,6 +358,77 @@ test("the search finds every setting by its name, in whichever category it lives
       assert.ok(!h.shown(h.$("[data-settings-empty]")), `no "nothing matches" for "${name}"`);
     }
   } finally {
+    await h.close();
+  }
+});
+
+const FRIEND_SETTINGS = ["Friend code", "Handle", "Show when you're online", "Share what you're listening to", "Allow Room invites", "Blocked people"];
+const PROFILE = { userId: "me", displayName: "Me", handle: "me_1", avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: "me_2", showOnline: true, shareListening: true, allowRoomInvites: true };
+
+test("with a friends profile loaded, the search finds the friends settings too", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE }, true);
+  const h = await mount();
+  try {
+    for (const name of FRIEND_SETTINGS) {
+      await h.search(name);
+      assert.ok(h.$$("[data-setting-row]").some((r) => h.shown(r) && r.textContent.includes(name)), `"${name}" is found`);
+    }
+    assert.ok(h.$(".st-content, body").textContent.includes("Your picture in Rooms, friends and chats, or stay with initials"));
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
+test("without a profile only Friend code shows, and opening Settings asks the server nothing", async () => {
+  useSocial.setState(initialSocial, true);
+  const asked = [];
+  const real = globalThis.ritmo;
+  globalThis.ritmo = new Proxy(real, { get: (t, k) => (String(k).startsWith("social") ? async () => asked.push(k) : t[k]) });
+  Object.assign(globalThis.ritmo, { socialConnect: undefined });
+  const h = await mount();
+  try {
+    assert.ok(h.row("Friend code").textContent.includes("Open Friends"));
+    for (const name of FRIEND_SETTINGS.slice(1)) assert.ok(!h.row(name), name);
+    assert.deepEqual(asked, []);
+  } finally {
+    globalThis.ritmo = real;
+    await h.close();
+  }
+});
+
+test("a switch or a handle the server refuses goes back", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE, connection: "connected" }, true);
+  const h = await mount();
+  const patches = [];
+  window.ritmo.socialUpdateProfile = async (patch) => {
+    patches.push(patch);
+    throw new Error("no");
+  };
+  try {
+    const toggle = () => h.row("Allow Room invites").querySelector("[role=switch]");
+    await h.press(toggle());
+    assert.equal(toggle().getAttribute("aria-checked"), "true");
+    assert.equal(useSocial.getState().profile.allowRoomInvites, true);
+
+    const input = h.$("input[aria-label='Handle']");
+    assert.equal(input.placeholder, "me_2");
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    const type = (v) => act(async () => {
+      setter.call(input, v);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    const save = () => [...h.row("Handle").querySelectorAll("button")].find((b) => b.textContent === "Save");
+    await type("a!");
+    assert.ok(h.row("Handle").textContent.includes("3 to 20"));
+    assert.ok(save().disabled);
+    await type("new_name");
+    assert.equal(patches.length, 1, "nothing is saved while typing");
+    await h.press(save());
+    assert.deepEqual(patches[1], { handle: "new_name" });
+    assert.equal(input.value, "me_1");
+  } finally {
+    useSocial.setState(initialSocial, true);
     await h.close();
   }
 });

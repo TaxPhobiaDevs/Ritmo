@@ -17,7 +17,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import {
   Activity,
   AppWindow,
+  AtSign,
   AudioLines,
+  Ban,
   BarChart3,
   ChevronRight,
   Camera,
@@ -31,6 +33,7 @@ import {
   Download,
   Droplets,
   ExternalLink,
+  Eye,
   FileDown,
   FileMusic,
   FileUp,
@@ -91,6 +94,13 @@ import { avatarSeed, dayText, shownName, useSession } from "../lib/session";
 import { setRoomAvatarPrivacy } from "../lib/rooms";
 import { reconnectDiscordRpc } from "../lib/discordRpc";
 import { resumeSocial } from "../lib/social";
+import { formatFriendCode, handleProblem, normalizeHandle } from "../lib/socialValidation";
+import { requireBridge } from "../lib/bridge";
+import { useSocial } from "../stores/social";
+import { friendAction } from "../components/social/FriendsPanel";
+import { Input } from "../components/ui/Input";
+import type { RitmoApi } from "../shared/api";
+import type { SocialProfile } from "../types";
 import { useDiscord } from "../stores/discord";
 import { Tooltip } from "../components/Tooltip";
 import { Badge, SegmentedControl } from "../components/primitives";
@@ -659,7 +669,7 @@ function AccountPane() {
           <Row
             icon={Users}
             title="Show Google photo in Rooms"
-            note="Share your Google profile picture thumbnail with other listeners, or stay with initials"
+            note="Your picture in Rooms, friends and chats, or stay with initials"
             toggle={{
               checked: shareGoogleAvatarInRooms,
               onChange: (v) => void setRoomAvatarPrivacy(v),
@@ -667,6 +677,7 @@ function AccountPane() {
           />
         </Group>
       )}
+      {signedIn && <FriendsGroup />}
       {signedIn && (
         <Group title="Session">
           <Row
@@ -682,6 +693,118 @@ function AccountPane() {
         </Group>
       )}
     </>
+  );
+}
+
+type ProfilePatch = Parameters<RitmoApi["socialUpdateProfile"]>[0];
+
+/** Saves a friends setting, shown at once; put back if the server refuses. */
+async function saveProfile(patch: ProfilePatch): Promise<boolean> {
+  const before = useSocial.getState().profile;
+  if (!before) return false;
+  // A late answer must not land under another account.
+  const put = (profile: SocialProfile): void => {
+    if (useSocial.getState().profile?.userId === before.userId) useSocial.setState({ profile });
+  };
+  put({ ...before, ...patch });
+  try {
+    put(await requireBridge().socialUpdateProfile(patch));
+    return true;
+  } catch (err) {
+    const now = useSocial.getState().profile;
+    // Only what this asked for goes back: another switch may have been saved meanwhile.
+    if (now) put({ ...now, ...Object.fromEntries(Object.keys(patch).map((k) => [k, before[k as keyof ProfilePatch]])) });
+    useUI.getState().toast(ipcMessage(err, "Couldn't save it"), "error");
+    return false;
+  }
+}
+
+function HandleField({ profile }: { profile: SocialProfile }) {
+  const [value, setValue] = useState(profile.handle ?? "");
+  const [busy, setBusy] = useState(false);
+  const changed = value !== "" && normalizeHandle(value) !== profile.handle;
+  const problem = changed ? handleProblem(value) : null;
+  const save = async (): Promise<void> => {
+    if (!changed || problem || busy) return;
+    setBusy(true);
+    if (!(await saveProfile({ handle: normalizeHandle(value) }))) setValue(profile.handle ?? "");
+    setBusy(false);
+  };
+  return (
+    <form
+      className="mt-2 space-y-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="flex items-center gap-2">
+        <Input aria-label="Handle" className="min-h-[44px] flex-1" value={value} placeholder={profile.suggestedHandle ?? ""} maxLength={21} autoCapitalize="none" spellCheck={false} onChange={(e) => setValue(e.target.value)} />
+        <Button disabled={!changed || !!problem || busy} onClick={() => void save()}>
+          Save
+        </Button>
+      </div>
+      <p aria-live="polite" className="st-row-note empty:hidden">{problem}</p>
+    </form>
+  );
+}
+
+/** Friends and privacy. Shows only what is already loaded: opening Settings never creates a server account. */
+function FriendsGroup() {
+  const profile = useSocial((s) => s.profile);
+  const blocked = useSocial((s) => s.blocked);
+  if (!profile) {
+    return (
+      <Group title="Friends">
+        <Row icon={Users} title="Friend code" note="Open Friends to get yours" control={<Button onClick={() => useUI.getState().navigate({ name: "social" })}>Open Friends</Button>} />
+      </Group>
+    );
+  }
+  const code = formatFriendCode(profile.friendCode);
+  const copy = (): void => {
+    void navigator.clipboard
+      .writeText(code)
+      .then(() => useUI.getState().toast("Friend code copied"))
+      .catch(() => useUI.getState().toast("Couldn't copy it", "error"));
+  };
+  const flip = (key: "showOnline" | "shareListening" | "allowRoomInvites") => ({
+    checked: profile[key],
+    onChange: (v: boolean) => void saveProfile({ [key]: v }),
+  });
+  return (
+    <Group title="Friends">
+      <Row
+        icon={Users}
+        title="Friend code"
+        note={code}
+        control={
+          <div className="flex gap-2">
+            <Button onClick={copy}>Copy</Button>
+            <Button onClick={() => useUI.getState().openAddFriend()}>QR</Button>
+          </div>
+        }
+      />
+      <Row icon={AtSign} title="Handle" note="Friends can find you by it">
+        <HandleField key={`${profile.userId}:${profile.handle}`} profile={profile} />
+      </Row>
+      <Row icon={Eye} title="Show when you're online" toggle={flip("showOnline")} />
+      <Row icon={Music2} title="Share what you're listening to" toggle={flip("shareListening")} />
+      <Row icon={Radio} title="Allow Room invites" toggle={flip("allowRoomInvites")} />
+      <Row icon={Ban} title="Blocked people" note={blocked.length ? undefined : "Nobody"}>
+        {blocked.length > 0 && (
+          <ul className="mt-2 space-y-1">
+            {blocked.map((p) => (
+              <li key={p.userId} className="flex items-center justify-between gap-3 min-h-[44px]">
+                <span className="truncate text-[13px] text-ink-hi">{p.displayName}</span>
+                <Button onClick={() => void friendAction(() => requireBridge().socialUnblockUser(p.userId), "Couldn't unblock them")}>
+                  <span className="sr-only">{`${p.displayName}: `}</span>Unblock
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Row>
+    </Group>
   );
 }
 
