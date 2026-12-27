@@ -254,6 +254,7 @@ export function IconBtn({
   const dim = size === "sm" ? "p-1.5" : "p-2";
   return (
     <button
+      type="button"
       onClick={onClick}
       title={suppressNativeTitle ? undefined : title}
       aria-label={title}

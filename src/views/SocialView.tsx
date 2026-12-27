@@ -220,7 +220,14 @@ export function SocialView({ conversationId }: { conversationId?: string }) {
         </div>
       ) : !ready ? (
         error ? (
-          <ErrorState title="Couldn't reach your friends" body={error} onRetry={() => void ensureSocial()} />
+          <ErrorState
+            title="Couldn't reach your friends"
+            body={error}
+            onRetry={() => {
+              useSocial.setState({ error: null }); // so loading shows while it asks
+              void ensureSocial();
+            }}
+          />
         ) : (
           <div className="p-3" aria-busy="true" aria-label="Loading friends">
             <ListSkeleton rows={6} />

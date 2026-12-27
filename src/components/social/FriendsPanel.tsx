@@ -108,10 +108,10 @@ function Friend({ friend }: { friend: SocialPerson }) {
     >
       <button
         type="button"
-        aria-label={`Message ${friend.displayName}`}
         onClick={() => void openChat(friend.userId)}
         className="min-w-0 flex-1 flex items-center gap-3 min-h-[56px] px-2 rounded-xl text-left focus-visible:ring-2 focus-visible:ring-ink-hi/60"
       >
+        <span className="sr-only">Message </span>
         <SocialAvatar person={friend} status={status} />
         <span className="min-w-0 flex-1">
           <span className="block text-[13.5px] font-semibold text-ink-hi truncate">{friend.displayName}</span>

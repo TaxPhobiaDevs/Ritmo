@@ -217,13 +217,18 @@ interface ComposerProps {
   editing: ChatMessage | null;
   /** Ends the reply or the edit. */
   done(): void;
+  /** That message's edit was stored. */
+  edited(messageId: string): void;
   sent(): void;
 }
 
-function Composer({ conversation, loaded, replyTo, editing, done, sent }: ComposerProps) {
+function Composer({ conversation, loaded, replyTo, editing, done, edited, sent }: ComposerProps) {
   const { id, peer } = conversation;
   const { isCompact } = useViewport();
-  const [text, setText] = useState(() => drafts.get(id) ?? "");
+  // Both people of a chat share its id: the draft is one person's.
+  const me = useSocial((s) => s.profile?.userId ?? "");
+  const draftKey = `${me}:${id}`;
+  const [text, setText] = useState(() => drafts.get(draftKey) ?? "");
   const [sharing, setSharing] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const song = usePlayer((s) => s.queue[s.index]);
@@ -232,15 +237,16 @@ function Composer({ conversation, loaded, replyTo, editing, done, sent }: Compos
 
   const write = (value: string): void => {
     setText(value);
-    if (!editing) drafts.set(id, value); // an edit is not the draft
+    if (!editing) drafts.set(draftKey, value); // an edit is not the draft
   };
   const wasEditing = useRef(false);
   useEffect(() => {
     if (editing) setText(editing.body ?? "");
-    else if (wasEditing.current) setText(drafts.get(id) ?? "");
+    else if (wasEditing.current) setText(drafts.get(draftKey) ?? "");
     wasEditing.current = !!editing;
     if (editing || replyTo) field.current?.focus();
-  }, [editing, replyTo, id]);
+    // By id: a reaction to the message must not overwrite what is being typed.
+  }, [editing?.id, replyTo?.id, draftKey]);
 
   // Grows with its lines up to five (max-h), then scrolls.
   useLayoutEffect(() => {
@@ -253,7 +259,7 @@ function Composer({ conversation, loaded, replyTo, editing, done, sent }: Compos
   const submit = (): void => {
     if (!loaded || !text.trim()) return;
     if (editing) {
-      void editMessage(editing, text).then((ok) => ok && done());
+      void editMessage(editing, text).then((ok) => ok && edited(editing.id));
       return;
     }
     void sendMessage(id, { body: text, replyTo: replyTo ?? undefined });
@@ -382,8 +388,14 @@ export function ChatThread({ conversation }: { conversation: ConversationSummary
   const [failed, setFailed] = useState(false);
   const [behind, setBehind] = useState(false);
   const [announce, setAnnounce] = useState("");
-  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
-  const [editing, setEditing] = useState<ChatMessage | null>(null);
+  const [replyId, setReplyId] = useState<string | null>(null);
+  const [editId, setEditId] = useState<string | null>(null);
+  // Read from the chat, so a message deleted meanwhile is neither shown nor answered.
+  const held = (messageId: string | null): ChatMessage | null =>
+    thread?.items.find((m) => m.id === messageId && m.deletedAtMs === null) ?? null;
+  const replyTo = held(replyId);
+  const editing = held(editId);
+  const triedOlder = useRef(false);
   const list = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const last = useRef<{ shown: boolean; first?: string; last?: string; height: number }>({ shown: false, height: 0 });
@@ -425,30 +437,34 @@ export function ChatThread({ conversation }: { conversation: ConversationSummary
     const items = thread?.items;
     if (!el || !items) return;
     const before = last.current;
-    const first = items[0]?.id;
-    const newest = items[items.length - 1];
+    // Ones still being sent, or failed, sort last whenever they were written.
+    const stored = items.filter((m) => !m.local);
+    const first = stored[0]?.id;
+    const newest = stored[stored.length - 1];
     last.current = { shown: true, first, last: newest?.id, height: el.scrollHeight };
     if (!before.shown) return toEnd();
     // Older messages came in above: what was on screen stays put.
-    if (before.first !== first && items.some((m) => m.id === before.first)) el.scrollTop += el.scrollHeight - before.height;
-    if (!newest || newest.id === before.last) return;
-    if (newest.senderId !== me) setAnnounce(`${peer.displayName}: ${messagePreview(newest)}`);
-    if (atEnd.current) toEnd();
-    else if (newest.senderId !== me) setBehind(true);
+    if (before.first && before.first !== first && items.some((m) => m.id === before.first)) el.scrollTop += el.scrollHeight - before.height;
+    else if (atEnd.current) el.scrollTop = el.scrollHeight;
+    if (!newest || newest.id === before.last || newest.senderId === me) return;
+    setAnnounce(`${peer.displayName}: ${messagePreview(newest)}`);
+    if (!atEnd.current) setBehind(true);
   });
 
   const onReply = useCallback((m: ChatMessage) => {
-    setEditing(null);
-    setReplyTo(m);
+    setEditId(null);
+    setReplyId(m.id);
   }, []);
   const onEdit = useCallback((m: ChatMessage) => {
-    setReplyTo(null);
-    setEditing(m);
+    setReplyId(null);
+    setEditId(m.id);
   }, []);
   const done = useCallback(() => {
-    setReplyTo(null);
-    setEditing(null);
+    setReplyId(null);
+    setEditId(null);
   }, []);
+  // A late answer must not end a newer reply or edit.
+  const edited = useCallback((messageId: string) => setEditId((id) => (id === messageId ? null : id)), []);
 
   const older = (): void => void loadOlder(id);
   const items = thread?.items ?? [];
@@ -464,7 +480,12 @@ export function ChatThread({ conversation }: { conversation: ConversationSummary
           onScroll={(e) => {
             const el = e.currentTarget;
             reached(el.scrollHeight - el.scrollTop - el.clientHeight < 36);
-            if (el.scrollTop < 80) older();
+            // Once per visit to the top, so a failed load isn't asked again on every scroll.
+            if (el.scrollTop >= 80) triedOlder.current = false;
+            else if (!triedOlder.current && thread?.hasMore) {
+              triedOlder.current = true;
+              older();
+            }
           }}
           className="flex-1 min-h-0 overflow-y-auto [overflow-anchor:none] px-3 pb-3" 
         >
@@ -518,7 +539,7 @@ export function ChatThread({ conversation }: { conversation: ConversationSummary
       </p>
       <Typing conversationId={id} name={peer.displayName} />
       {canMessage ? (
-        <Composer conversation={conversation} loaded={!!thread} replyTo={replyTo} editing={editing} done={done} sent={toEnd} />
+        <Composer conversation={conversation} loaded={!!thread} replyTo={replyTo} editing={editing} done={done} edited={edited} sent={toEnd} />
       ) : (
         <p role="status" className="shrink-0 px-4 py-3 text-center text-[12.5px] text-ink-dim border-t border-[var(--border-subtle)]">
           You can&apos;t message this person

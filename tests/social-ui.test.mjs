@@ -44,6 +44,8 @@ const { outputFiles } = await build({
       `export { ChatAttachmentCard } from "./src/components/social/ChatAttachmentCard";`,
       `export { SharedPlaylistModal } from "./src/components/social/SharedPlaylistModal";`,
       `export { useLibrary } from "./src/stores/library";`,
+      `export { useRoom } from "./src/stores/room";`,
+      `export { openChat } from "./src/lib/social";`,
       `export { ShareToFriendModal } from "./src/components/social/ShareToFriendModal";`,
       `export { trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft } from "./src/lib/trackActions";`,
     ].join("\n"),
@@ -56,7 +58,7 @@ const { outputFiles } = await build({
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft } = module.exports;
+const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, useRoom, openChat, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft } = module.exports;
 
 const SAM = { userId: "sam", displayName: "Sam", handle: "sam", avatarUrl: null };
 const profile = { userId: "me", displayName: "Me", handle: null, avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: null, showOnline: true, shareListening: true, allowRoomInvites: true };
@@ -391,5 +393,210 @@ test("a guest or a person with no friends gets one button", async () => {
     } finally {
       await h.close();
     }
+  }
+});
+
+/* ---- thread fixes ---- */
+
+const type = (h, words) =>
+  h.run(() => {
+    const field = h.$$("textarea")[0];
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(field, words);
+    field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+const openThread = (items, more = {}) =>
+  mount(React.createElement(ChatThread, { conversation: chat() }), { social: { ...threadOf(...items), ...more } });
+const setItems = (h, items) => h.run(() => useSocial.setState({ threads: { c1: { items, hasMore: false, loadingOlder: false } } }));
+const rows = (h) => h.$$("[data-thread-scroll] li");
+const menuAction = async (h, row, label) => {
+  await h.run(() => row.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  await h.run(() => useUI.getState().contextMenu.items.find((i) => i.label === label).action());
+};
+/** jsdom has no layout: the list is as tall as `box.height`, in a 100px window. */
+function scrollBox(h) {
+  const el = h.$$("[data-thread-scroll]")[0];
+  const box = { height: 500, top: 0, el };
+  Object.defineProperties(el, {
+    scrollHeight: { get: () => box.height },
+    clientHeight: { get: () => 100 },
+    scrollTop: { get: () => box.top, set: (v) => { box.top = v; } },
+  });
+  box.scrollTo = (top) => h.run(() => {
+    box.top = top;
+    el.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+  });
+  return box;
+}
+const at = (n, over = {}) => message({ id: `m${n}`, body: `words ${n}`, createdAtMs: n * 1000, updatedAtMs: n * 1000, ...over });
+
+test("Invite to Room and Cancel reply don't send what is being written", async () => {
+  useRoom.setState((s) => ({ view: { ...s.view, state: { code: "ABC123", members: [] } } }));
+  const h = await openThread([at(1)]);
+  try {
+    await type(h, "not yet");
+    await h.press(h.button("Invite to Room"));
+    await menuAction(h, rows(h)[0], "Reply");
+    await h.press(h.button("Cancel reply"));
+    assert.ok(!calls.some(([n]) => n === "socialSendMessage"));
+    assert.equal(h.$$("textarea")[0].value, "not yet");
+    await type(h, ""); // drafts outlive the test
+  } finally {
+    await h.close();
+    useRoom.setState((s) => ({ view: { ...s.view, state: null } }));
+  }
+});
+
+test("follows new messages at the end, offers them when scrolled up, keeps the place on older ones", async () => {
+  const h = await openThread([at(5)]);
+  try {
+    const box = scrollBox(h);
+    await setItems(h, [at(5), at(6)]);
+    assert.equal(box.top, 500, "followed");
+    box.height = 600;
+    await setItems(h, [at(5), at(6, { reactions: { "🔥": ["sam"] } })]);
+    assert.equal(box.top, 600, "growth with no new message");
+    await box.scrollTo(100);
+    await setItems(h, [at(5), at(6), at(7)]);
+    assert.equal(box.top, 100);
+    assert.ok(h.button("New messages"));
+    box.height = 900;
+    await setItems(h, [at(4), at(5), at(6), at(7)]);
+    assert.equal(box.top, 400, "what was on screen stays");
+  } finally {
+    await h.close();
+  }
+});
+
+test("with a failed message at the bottom, an incoming one is still followed and announced", async () => {
+  const stuck = at(9, { senderId: "me", local: "failed" });
+  const h = await openThread([at(1), stuck]);
+  try {
+    const box = scrollBox(h);
+    await setItems(h, [at(1), at(2), stuck]);
+    assert.equal(box.top, 500);
+    assert.ok(h.$$('[aria-live="polite"]').some((e) => e.textContent === "Sam: words 2"));
+    await box.scrollTo(100);
+    await setItems(h, [at(1), at(2), at(3), stuck]);
+    assert.ok(h.button("New messages"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("a reply or edit is dropped when its message is deleted, and survives a change to it", async () => {
+  const h = await openThread([at(1, { senderId: "me", body: "secret" })]);
+  try {
+    await menuAction(h, rows(h)[0], "Edit");
+    await type(h, "my new text");
+    await setItems(h, [at(1, { senderId: "me", body: "secret", reactions: { "🔥": ["sam"] } })]);
+    assert.equal(h.$$("textarea")[0].value, "my new text", "a reaction doesn't undo the typing");
+    await setItems(h, [at(1, { senderId: "me", body: null, deletedAtMs: 2 })]);
+    assert.ok(!h.button("Cancel edit"));
+    assert.equal(h.$$("textarea")[0].value, "");
+    await setItems(h, [at(2, { body: "gone soon" })]);
+    await menuAction(h, rows(h)[0], "Reply");
+    await setItems(h, [at(2, { body: null, deletedAtMs: 3 })]);
+    assert.ok(!h.text().includes("Replying to"));
+    assert.ok(!h.button("Cancel reply"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("a late answer to an edit leaves a newer reply alone", async () => {
+  let answer;
+  const h = await openThread([at(1, { senderId: "me" }), at(2)]);
+  try {
+    answers.socialEditMessage = new Promise((r) => { answer = r; });
+    await menuAction(h, rows(h)[0], "Edit");
+    await h.press(h.button("Save edit"));
+    await menuAction(h, rows(h)[1], "Reply");
+    await act(async () => answer(at(1, { senderId: "me", updatedAtMs: 5000 })));
+    assert.ok(h.button("Cancel reply"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("a draft stays with the person who wrote it", async () => {
+  const conversation = chat({ id: "shared" });
+  const social = { threads: { shared: { items: [], hasMore: false, loadingOlder: false } }, conversations: [conversation] };
+  for (const [userId, write, expected] of [["me", "private words", ""], ["sam", null, ""], ["me", null, "private words"]]) {
+    const h = await mount(React.createElement(ChatThread, { conversation }), { social: { ...social, profile: { ...profile, userId } } });
+    try {
+      assert.equal(h.$$("textarea")[0].value, expected, userId);
+      if (write) await type(h, write);
+    } finally {
+      await h.close();
+    }
+  }
+});
+
+test("a failed load of older messages is asked again only after leaving the top", async () => {
+  const h = await openThread([at(5)], { threads: { c1: { items: [at(5)], hasMore: true, loadingOlder: false } } });
+  try {
+    const box = scrollBox(h);
+    const asked = () => calls.filter(([n, , before]) => n === "socialGetMessages" && before).length;
+    await box.scrollTo(10);
+    await box.scrollTo(5);
+    assert.equal(asked(), 1);
+    await box.scrollTo(200);
+    await box.scrollTo(10);
+    assert.equal(asked(), 2);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Seen under the last own message, grouping, and Retry or Discard on a failed one", async () => {
+  const items = [at(1, { senderId: "me" }), at(2, { senderId: "me" }), at(400, { senderId: "me" }), at(401, { senderId: "me", local: "failed" })];
+  const h = await mount(React.createElement(ChatThread, { conversation: chat({ peerLastReadAtMs: 400_000 }) }), { social: threadOf(...items) });
+  try {
+    assert.deepEqual(rows(h).map((li) => li.textContent.includes("Seen")), [false, false, true, false]);
+    assert.deepEqual(rows(h).map((li) => li.classList.contains("mt-0.5")), [false, true, false, true]);
+    answers.socialSendMessage = new Promise(() => {});
+    await h.press(h.button("Retry"));
+    assert.equal(calls.find(([n]) => n === "socialSendMessage")[1].id, "m401");
+    assert.ok(h.text().includes("Sending"));
+    await setItems(h, items);
+    await h.press(h.button("Discard"));
+    assert.equal(rows(h).length, 3);
+  } finally {
+    await h.close();
+  }
+});
+
+test("opening a chat from an open one adds no history step", async () => {
+  const h = await mount(React.createElement(SocialView, { conversationId: "c1" }), { social: { conversations: [chat(), chat({ id: "c2", peer: { ...SAM, userId: "ann" } })] } });
+  try {
+    await h.run(() => useUI.setState({ view: { name: "social", param: "c1" }, navPast: [] }));
+    await h.run(() => openChat("ann"));
+    assert.equal(useUI.getState().view.param, "c2");
+    assert.equal(useUI.getState().navPast.length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Try again shows loading while it asks", async () => {
+  const h = await mount(React.createElement(SocialView, {}), { social: { ready: false, error: "no network" } });
+  try {
+    answers.socialConnect = new Promise(() => {});
+    await h.press(h.button("Try again"));
+    assert.equal(h.$$('[aria-label="Loading friends"]').length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a friend's row is read with the status, not only Message", async () => {
+  const friends = [{ ...SAM, sinceMs: 1 }];
+  const h = await mount(React.createElement(SocialView, {}), { social: { friends } });
+  try {
+    await h.press(h.$$('[role="tab"]').find((b) => b.textContent.startsWith("Friends")));
+    const row = h.$$("button").find((b) => b.textContent.startsWith("Message "));
+    assert.ok(row && !row.hasAttribute("aria-label") && row.textContent.includes("@sam"));
+  } finally {
+    await h.close();
   }
 });

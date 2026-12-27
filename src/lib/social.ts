@@ -360,7 +360,10 @@ function stopTyping(conversationId?: string): void {
 /** Opens the chat with a friend, making it the first time. */
 export async function openChat(friendId: string): Promise<void> {
   const conversationId = await chatWith(friendId, (err) => toast(err, "Couldn't open the chat"));
-  if (conversationId) useUI.getState().navigate({ name: "social", param: conversationId });
+  if (!conversationId) return;
+  const ui = useUI.getState();
+  // From one open chat to another is not a step of history.
+  (conversationIn(ui.view) ? ui.replaceView : ui.navigate)({ name: "social", param: conversationId });
 }
 
 /** Null when it can't be opened, or the account changed meanwhile. */
