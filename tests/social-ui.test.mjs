@@ -70,13 +70,14 @@ const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSo
 const SAM = { userId: "sam", displayName: "Sam", handle: "sam", avatarUrl: null };
 const profile = { userId: "me", displayName: "Me", handle: null, avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: null, showOnline: true, shareListening: true, allowRoomInvites: true };
 
-async function mount(element, { mode = "account", social = {}, replies = {} } = {}) {
+async function mount(element, { mode = "account", social = {}, replies = {}, time } = {}) {
   const dom = new JSDOM("<div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   for (const name of ["HTMLElement", "Element", "Node"]) globalThis[name] = dom.window[name];
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   window.ritmo = bridge;
+  time?.hold(window);
   calls = [];
   answers = { socialConnect: "connecting", ...replies };
   useSession.setState({ mode, userId: "acct" });
@@ -255,6 +256,27 @@ test("losing canMessage hides the composer and keeps the history", async () => {
 
 const invite = (expiresAtMs) => ({ kind: "room_invite", inviteId: "i", code: "ABC123", title: "Late night", hostName: "Sam", track: null, expiresAtMs });
 
+/** Time moves only when told: a slow machine can't make an invite expire early. Waits under a second stay real. */
+function holdTime() {
+  const { now } = Date;
+  let at = now();
+  const due = [];
+  Date.now = () => at;
+  return {
+    hold(win) {
+      const wait = win.setTimeout;
+      win.setTimeout = (fn, ms, ...rest) => (ms >= 1000 ? (due.push({ fn, at: at + ms }), 0) : wait.call(win, fn, ms, ...rest));
+    },
+    pass(ms) {
+      at += ms;
+      for (const d of due.splice(0)) d.at <= at ? d.fn() : due.push(d);
+    },
+    release() {
+      Date.now = now;
+    },
+  };
+}
+
 test("an expired invite has no Join, and one expires on its own", async () => {
   const h = await mount(React.createElement(ChatAttachmentCard, { attachment: invite(Date.now() - 1), mine: false }));
   try {
@@ -263,12 +285,14 @@ test("an expired invite has no Join, and one expires on its own", async () => {
   } finally {
     await h.close();
   }
-  const soon = await mount(React.createElement(ChatAttachmentCard, { attachment: invite(Date.now() + 40), mine: false }));
+  const time = holdTime();
+  const soon = await mount(React.createElement(ChatAttachmentCard, { attachment: invite(Date.now() + 60_000), mine: false }), { time });
   try {
     assert.ok(soon.button("Join"));
-    await act(() => new Promise((r) => setTimeout(r, 120)));
+    await act(async () => time.pass(60_000));
     assert.ok(!soon.button("Join"));
   } finally {
+    time.release();
     await soon.close();
   }
 });
@@ -639,15 +663,17 @@ test("both banners sit inside one stack, and App puts them there", async () => {
 
 test("the newest invite shows first, and one disappears when its time passes", async () => {
   noRoom();
-  const h = await mount(React.createElement(SocialInviteBanner), { social: { roomInvites: [roomInvite("old", 60), roomInvite("new", 60_000)] } });
+  const time = holdTime();
+  const h = await mount(React.createElement(SocialInviteBanner), { time, social: { roomInvites: [roomInvite("old", 30_000), roomInvite("new", 60_000)] } });
   try {
     assert.ok(h.text().includes("Room new"));
     assert.ok(h.text().includes("1/2"));
-    await act(() => new Promise((r) => setTimeout(r, 140)));
+    await act(async () => time.pass(30_000));
     assert.ok(!h.text().includes("1/2"));
     await h.run(() => useSocial.setState({ roomInvites: [roomInvite("gone", -1)] }));
     assert.equal(h.text(), "");
   } finally {
+    time.release();
     await h.close();
   }
 });
