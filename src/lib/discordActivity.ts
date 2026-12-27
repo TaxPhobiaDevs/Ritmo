@@ -131,6 +131,8 @@ export function idleViewLabel(viewName: ViewName): string {
       return "Checking Replay";
     case "room":
       return "In Room Lobby";
+    case "social":
+      return "Chatting with friends";
     case "settings":
       return "Checking Settings";
     case "space":

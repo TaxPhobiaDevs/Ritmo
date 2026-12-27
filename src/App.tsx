@@ -28,6 +28,8 @@ import { listenForOpenedFiles } from "./lib/openedFiles";
 import { watchSpotify } from "./lib/spotify";
 import { listenForRooms } from "./lib/rooms";
 import { listenForSocial } from "./lib/social";
+import { SocialRoomSwitch, SocialView } from "./views/SocialView";
+import { AddFriendModal } from "./components/social/AddFriendModal";
 import { listenForDiscordRpc } from "./lib/discordRpc";
 import { isLinux } from "./lib/platform";
 import { DiscordJoinModal } from "./components/DiscordJoinModal";
@@ -326,6 +328,8 @@ function CurrentView(): ReactNode {
       return view.param ? <MoodView params={view.param} /> : null;
     case "room":
       return <RoomView />;
+    case "social":
+      return <SocialView conversationId={view.param} />;
     case "settings":
       return <SettingsView />;
     default:
@@ -337,6 +341,9 @@ export default function App() {
   // Ritmo's own sleeves as smooth pictures (their SVG gradients come out in rings).
   useEffect(() => prepareSmoothCovers(), []);
   const viewName = useUI((s) => s.view.name);
+  /** Views that fill the pane and scroll inside themselves. */
+  const fullHeight = viewName === "room" || viewName === "social";
+  const socialList = useUI((s) => s.view.name === "social" && !s.view.param);
   const rightPanel = useUI((s) => s.rightPanel);
   const rightRailHiddenInRoom = useUI((s) => s.rightRailHiddenInRoom);
   const viewReloadNonce = useUI((s) => s.viewReloadNonce);
@@ -597,10 +604,11 @@ export default function App() {
               full-bleed covers short of the panel's right edge.
               PanelScrollbar draws the thumb over the page instead.
               Rooms uses its own zero-outer-scroll 3-column workspace. */}
+          {isCompact && (viewName === "room" || socialList) && <SocialRoomSwitch />}
           <div
             ref={viewScrollRef}
             className={`flex-1 min-h-0 relative ${
-              viewName === "room" ? "overflow-hidden flex flex-col" : "overflow-y-auto no-scrollbar"
+              fullHeight ? "overflow-hidden flex flex-col" : "overflow-y-auto no-scrollbar"
             }`}
             id="view-scroll"
           >
@@ -611,7 +619,7 @@ export default function App() {
             <div
               key={`${viewReloadNonce}:${viewName}`}
               className={
-                viewName === "room"
+                fullHeight
                   ? "flex-1 min-h-0 h-full overflow-hidden flex flex-col animate-rise-in"
                   : pagePaddingClass
               }
@@ -621,7 +629,7 @@ export default function App() {
               </ErrorBoundary>
             </div>
           </div>
-          {viewName !== "room" && !isCompact && <PanelScrollbar target={viewScrollRef} />}
+          {!fullHeight && !isCompact && <PanelScrollbar target={viewScrollRef} />}
           {viewName === "search" && (
             <div aria-hidden className="search-band pointer-events-none absolute inset-x-0 top-0 h-16" />
           )}
@@ -739,6 +747,7 @@ export default function App() {
       <FileDropOverlay />
       <DiscordJoinRequestBanner />
       <DiscordJoinModal />
+      <AddFriendModal />
       <Toasts />
     </div>
   );

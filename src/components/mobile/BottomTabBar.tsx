@@ -3,13 +3,15 @@
  * (iPhone Portrait, iPad Slide Over 320px, iPad Split View 1/3).
  */
 import { Compass, Home, Library, Search, Users, type LucideIcon } from "lucide-react";
+import { useRef } from "react";
 import { useRoom } from "../../stores/room";
+import { socialBadge, useSocial } from "../../stores/social";
 import { useUI, type ViewName } from "../../stores/ui";
 import { triggerLightHaptic } from "../../lib/edgeSwipeBack";
 import { useViewport } from "../../lib/viewport";
 
 interface TabDef {
-  id: "home" | "explore" | "search" | "library" | "room";
+  id: "home" | "explore" | "search" | "library" | "social";
   label: string;
   icon: LucideIcon;
   matches: (view: ViewName) => boolean;
@@ -55,10 +57,10 @@ const TABS: TabDef[] = [
       v === "artist",
   },
   {
-    id: "room",
-    label: "Rooms",
+    id: "social",
+    label: "Social",
     icon: Users,
-    matches: (v) => v === "room",
+    matches: (v) => v === "social" || v === "room",
   },
 ];
 
@@ -70,6 +72,10 @@ export function BottomTabBar() {
   const sittingOut = useRoom((s) => s.sittingOut);
   const unreadChat = useRoom((s) => s.unreadChatCount);
   const inRoom = !!roomView.state;
+  const badge = useSocial(socialBadge);
+  // The bar is always mounted, so it remembers which half of Social was last on screen.
+  const lastSocial = useRef<"social" | "room">("social");
+  if (viewName === "social" || viewName === "room") lastSocial.current = viewName;
 
   const roomDotClass =
     roomView.connectionState === "offline"
@@ -94,14 +100,14 @@ export function BottomTabBar() {
         {TABS.map((tab) => {
           const active = tab.matches(viewName);
           const Icon = tab.icon;
-          const isRoom = tab.id === "room";
+          const isSocial = tab.id === "social";
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => {
                 triggerLightHaptic();
-                navigate({ name: tab.id });
+                navigate({ name: tab.id === "social" ? lastSocial.current : tab.id });
               }}
               aria-current={active ? "page" : undefined}
               className={`relative flex-1 min-w-0 min-h-[44px] flex items-center justify-center rounded-xl transition-colors active:scale-95 ${
@@ -113,12 +119,23 @@ export function BottomTabBar() {
                   className={isCompactLandscape ? "w-[18px] h-[18px]" : "w-[22px] h-[22px]"}
                   strokeWidth={active ? 2.4 : 1.9}
                 />
-                {isRoom && inRoom && (
+                {isSocial && inRoom && (
                   <span
-                    className={`absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full ring-2 ring-base ${roomDotClass}`}
+                    className={`absolute ${badge ? "-bottom-0.5" : "-top-0.5"} -right-1.5 w-2 h-2 rounded-full ring-2 ring-base ${roomDotClass}`}
                   />
                 )}
-                {isRoom && unreadChat > 0 && viewName !== "room" && (
+                {isSocial && badge > 0 && (
+                  <>
+                    <span
+                      aria-hidden
+                      className="absolute -top-1.5 left-3.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums"
+                    >
+                      {badge > 99 ? "99+" : badge}
+                    </span>
+                    <span className="sr-only">{badge} unread messages and friend requests</span>
+                  </>
+                )}
+                {isSocial && unreadChat > 0 && viewName !== "room" && (
                   <span className="sr-only">{unreadChat} unread room messages</span>
                 )}
               </span>

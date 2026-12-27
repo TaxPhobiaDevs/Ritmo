@@ -412,7 +412,8 @@ export function TopBar({
   };
 
   /** The bottom bar's pages: like any iOS tab, they have no way back of their own (the edge swipe still goes). */
-  const tabRoot = ["home", "explore", "search", "library", "room"].includes(view.name);
+  const tabRoot =
+    ["home", "explore", "search", "library", "room"].includes(view.name) || (view.name === "social" && !view.param);
 
   if (isCompact) {
     const isSearchView = view.name === "search";

@@ -14,6 +14,7 @@ import {
   Heart,
   Library,
   ListPlus,
+  MessageCircle,
   Music2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -24,6 +25,7 @@ import {
 } from "lucide-react";
 import { isPinned, useLibrary, type PinnedSingleKey, type Playlist } from "../stores/library";
 import { useRoom } from "../stores/room";
+import { socialBadge, useSocial } from "../stores/social";
 import { useSettings } from "../stores/settings";
 import { usePanelLayout } from "../stores/panelLayout";
 import { playingFromRow, usePlayer } from "../stores/player";
@@ -107,6 +109,9 @@ function LibraryPill({
   const unreadRoomChat = useRoom((s) => s.unreadChatCount);
   const roomState = roomView.state;
   const roomOpen = view.name === "room";
+  const friendsOpen = view.name === "social";
+  const friendsBadge = useSocial(socialBadge);
+  const friendsBadgeText = friendsBadge > 99 ? "99+" : friendsBadge;
   const roomDotClass =
     roomView.connectionState === "offline"
       ? "bg-status-danger"
@@ -853,6 +858,24 @@ function LibraryPill({
             </button>
           )}
           <CreateMenu />
+          <Tooltip label="Friends" side="right">
+            <button
+              type="button"
+              aria-current={friendsOpen ? "page" : undefined}
+              aria-label={friendsBadge ? `Friends, ${friendsBadge} new` : "Friends"}
+              onClick={() => navigate({ name: "social" })}
+              className={`relative grid place-items-center w-12 h-12 mt-1 rounded-xl transition-colors ${
+                friendsOpen ? "bg-ink-hi/[0.10] text-ink-hi" : "text-ink-hi/75 hover:text-ink-hi hover:bg-ink-hi/[0.06]"
+              }`}
+            >
+              <MessageCircle className="w-5 h-5" />
+              {friendsBadge > 0 && (
+                <span aria-hidden className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums">
+                  {friendsBadgeText}
+                </span>
+              )}
+            </button>
+          </Tooltip>
           <Tooltip label={roomTip} side="right">
             <button
               type="button"
@@ -903,6 +926,25 @@ function LibraryPill({
           </div>
 
           <div className="px-2 pb-2 mb-1 border-b border-[var(--border-subtle)]">
+            <button
+              type="button"
+              aria-current={friendsOpen ? "page" : undefined}
+              onClick={() => navigate({ name: "social" })}
+              className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-left transition-colors ${
+                friendsOpen ? "bg-ink-hi/[0.09] text-ink-hi" : "text-ink-hi/85 hover:bg-ink-hi/[0.05] hover:text-ink-hi"
+              }`}
+            >
+              <span className="w-9 h-9 rounded-lg grid place-items-center shrink-0 bg-ink-hi/[0.06] border border-[var(--border-subtle)] text-ink-hi/80">
+                <MessageCircle className="w-4 h-4" />
+              </span>
+              <span className="min-w-0 flex-1 text-[13.5px] font-semibold leading-tight truncate">Friends</span>
+              {friendsBadge > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums shrink-0">
+                  {friendsBadgeText}
+                  <span className="sr-only"> new</span>
+                </span>
+              )}
+            </button>
             <Tooltip label={roomTip} side="right" className="flex w-full">
               <button
                 type="button"
