@@ -10,6 +10,7 @@ import {
   ListStart,
   Pencil,
   Play,
+  Send,
   RotateCcw,
   Trash2,
   User,
@@ -25,8 +26,43 @@ import { useLibrary, type Playlist } from "../stores/library";
 import { addSongsToPlaylists, newPlaylistWith, toggleLikeSong } from "./devicePlaylists";
 import { usePlayer } from "../stores/player";
 import { getMyRoomCapabilities, useRoom } from "../stores/room";
-import { useUI, type MenuItem } from "../stores/ui";
+import { useUI, type MenuItem, type ShareDraft } from "../stores/ui";
+import { parseAttachment, snapshotTracks } from "./socialValidation";
 import type { BrowseItem, Track } from "../types";
+
+/** The "Send to friend" row, or none when there is nothing a friend may receive. */
+export function shareItem(draft: ShareDraft | null): MenuItem[] {
+  return draft ? [{ label: "Send to friend", icon: Send, action: () => useUI.getState().openShare(draft) }] : [];
+}
+
+export function attachmentDraft(label: string, raw: unknown): ShareDraft | null {
+  const attachment = parseAttachment(raw);
+  return attachment && { kind: "attachment", label, attachment };
+}
+
+export const trackDraft = (track: Track): ShareDraft | null => attachmentDraft(track.title, { kind: "track", track });
+
+export function browseDraft(item: BrowseItem): ShareDraft | null {
+  const { browseId, title, subtitle, thumb } = item;
+  // "Album • Lana Del Rey • 2012": the name is the part that is neither the kind nor the year.
+  const by = subtitle.split(" • ").find((p) => !/^(album|single|ep|podcast|\d{4})$/i.test(p)) ?? "";
+  switch (item.type) {
+    case "album":
+      return attachmentDraft(title, { kind: "album", browseId, title, artist: by, thumb });
+    case "artist":
+      return attachmentDraft(title, { kind: "artist", browseId, name: title, thumb });
+    case "playlist":
+      return attachmentDraft(title, { kind: "yt_playlist", browseId, title, subtitle, thumb });
+    case "podcast":
+      return attachmentDraft(title, { kind: "podcast", browseId, title, author: by, thumb });
+    default:
+      return null;
+  }
+}
+
+export function playlistDraft(name: string, tracks: Track[]): ShareDraft | null {
+  return snapshotTracks(tracks).tracks.length ? { kind: "playlist", label: name, tracks } : null;
+}
 
 export function trackMenuItems(track: Track): MenuItem[] {
   const lib = useLibrary.getState();
@@ -158,6 +194,7 @@ export function trackMenuItems(track: Track): MenuItem[] {
       },
     });
   }
+  items.push(...shareItem(trackDraft(track)));
 
   // The song itself, drawn at the menu's top (ContextMenu lifts it there): last here, so menus that
   // put their own rows before these keep them first.
@@ -326,8 +363,12 @@ export function browseMenuItems(item: BrowseItem): MenuItem[] {
         icon: Link2,
         action: () => copyLink(`https://music.youtube.com/channel/${encodeURIComponent(item.browseId)}`),
       },
+      ...shareItem(browseDraft(item)),
       { subject: { title: item.title, subtitle: "Artist", thumb: item.thumb, round: true } },
     ];
+  }
+  if (item.type === "podcast") {
+    return [{ subject: { title: item.title, subtitle: item.subtitle || "Podcast", thumb: item.thumb } }, ...shareItem(browseDraft(item))];
   }
   if (item.type !== "album" && item.type !== "playlist") return [];
   const album = item.type === "album";
@@ -364,5 +405,6 @@ export function browseMenuItems(item: BrowseItem): MenuItem[] {
       icon: Link2,
       action: () => copyLink(album ? youtubeAlbumLink(item.browseId) : youtubePlaylistLink(item.browseId)),
     },
+    ...shareItem(browseDraft(item)),
   ];
 }

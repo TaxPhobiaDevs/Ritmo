@@ -23,7 +23,7 @@ import { pendingImport, type ImportSource, type PendingImport } from "../lib/imp
 import { exportPlaylist } from "../lib/playlistShare";
 import { ipcMessage, spotifyUrl, useSpotify } from "../lib/spotify";
 import { appleMusicUrl, useAppleMusic } from "../lib/appleMusic";
-import { trackMenuItems } from "../lib/trackActions";
+import { playlistDraft, shareItem, trackMenuItems } from "../lib/trackActions";
 import { rememberManualMatch, useSongMatches, type MatchState } from "../lib/useSongMatches";
 import { useLibrary, type MissingSong, type PlaylistFrom } from "../stores/library";
 import { toggleLikeSong } from "../lib/devicePlaylists";
@@ -354,6 +354,7 @@ export function MatchedPlaylistView({
         disabled: !matched.length && !missing && !failed,
         action: () => void exportPlaylist(name, matched, unmatchedForExport()),
       },
+      ...shareItem(playlistDraft(name, matched)),
       ...(spotifyId || appleId || link
         ? [
             {

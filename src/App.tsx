@@ -30,6 +30,7 @@ import { listenForRooms } from "./lib/rooms";
 import { listenForSocial } from "./lib/social";
 import { SocialRoomSwitch, SocialView } from "./views/SocialView";
 import { AddFriendModal } from "./components/social/AddFriendModal";
+import { ShareToFriendModal } from "./components/social/ShareToFriendModal";
 import { listenForDiscordRpc } from "./lib/discordRpc";
 import { isLinux } from "./lib/platform";
 import { DiscordJoinModal } from "./components/DiscordJoinModal";
@@ -748,6 +749,7 @@ export default function App() {
       <DiscordJoinRequestBanner />
       <DiscordJoinModal />
       <AddFriendModal />
+      <ShareToFriendModal />
       <Toasts />
     </div>
   );

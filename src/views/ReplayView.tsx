@@ -13,7 +13,7 @@
  * card (lib/replayCard).
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { Check, ChevronLeft, ChevronRight, Clock3, Copy, Download, Play, Share2, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Clock3, Copy, Download, Play, Send, Share2, X } from "lucide-react";
 import { Artwork, Btn, EmptyState, ErrorState, Modal, SegmentedControl } from "../components/primitives";
 import { Tooltip } from "../components/Tooltip";
 import { DitherGlow } from "../components/DitherGlow";
@@ -49,7 +49,8 @@ import { peekArtistMeta, resolveArtistMeta } from "../stores/artistMeta";
 import { useJournal } from "../stores/journal";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
-import { useUI } from "../stores/ui";
+import { useUI, type ShareDraft } from "../stores/ui";
+import { attachmentDraft } from "../lib/trackActions";
 import { visualActivity } from "../lib/visualActivity";
 import type { Track } from "../types";
 
@@ -414,6 +415,15 @@ export function ReplayView() {
 
       {sharing && hasData && data && (
         <ShareSheet
+          send={attachmentDraft(label, {
+            kind: "replay_snapshot",
+            periodLabel: label,
+            totalMs: data.totalMs,
+            plays: data.plays,
+            topTrack: topSong ? { title: shortTitle(topSong.title), artist: topSong.artist, thumb: topSong.thumb } : null,
+            topArtist: artists[0] ? { name: artists[0].name, thumb: artistThumb(artists[0]) } : null,
+            topAlbum: topAlbum ? { name: topAlbum.name, artist: topAlbum.artist, thumb: albumThumb(topAlbum) } : null,
+          })}
           onClose={() => setSharing(false)}
           fileName={`Ritmo Replay — ${label}`}
           make={() => {
@@ -1044,7 +1054,7 @@ function Pattern({
 
 /* ------------------------------------------------------------- share sheet */
 
-function ShareSheet({ make, fileName, onClose }: { make: () => Promise<Blob>; fileName: string; onClose: () => void }) {
+function ShareSheet({ make, fileName, send, onClose }: { make: () => Promise<Blob>; fileName: string; send: ShareDraft | null; onClose: () => void }) {
   const [card, setCard] = useState<{ url: string; bytes: Uint8Array } | null>(null);
   const [failed, setFailed] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -1127,6 +1137,19 @@ function ShareSheet({ make, fileName, onClose }: { make: () => Promise<Blob>; fi
             <Btn variant="subtle" icon={Download} onClick={() => void save()} disabled={!card}>
               Save image
             </Btn>
+            {send && (
+              <Btn
+                variant="subtle"
+                className="min-h-[44px]"
+                icon={Send}
+                onClick={() => {
+                  onClose();
+                  useUI.getState().openShare(send);
+                }}
+              >
+                Send to friend
+              </Btn>
+            )}
           </div>
           <p className="mt-auto pt-6 text-[12.5px] text-ink-faint leading-relaxed">
             A 1080 × 1920 picture, sized for a story. Copy it into a chat, or save it and post it from your phone.

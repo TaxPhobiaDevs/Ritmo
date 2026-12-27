@@ -14,6 +14,7 @@ import { exportPlaylist } from "../lib/playlistShare";
 import { useLibrary } from "../stores/library";
 import { usePlayer } from "../stores/player";
 import { useUI } from "../stores/ui";
+import { playlistDraft, shareItem } from "../lib/trackActions";
 
 export function LikedView() {
   const liked = useLibrary((s) => s.liked);
@@ -69,6 +70,7 @@ export function LikedView() {
               },
               { label: "Download all", icon: Download, action: () => downloadAll(liked, "Liked Songs") },
               { label: "Export Liked Songs", icon: FileDown, action: () => void exportPlaylist("Liked Songs", liked) },
+              ...shareItem(playlistDraft("Liked Songs", liked)),
             ])
           }
         >

@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { FileDown, MoreHorizontal, Play, Plus, Shuffle } from "lucide-react";
 import { ErrorState, HeroSkeleton, ListSkeleton, TrackRow } from "../components/primitives";
 import { HERO_PILL, HERO_ROUND, PlaylistHero } from "../components/PlaylistHero";
-import { trackMenuItems } from "../lib/trackActions";
+import { attachmentDraft, shareItem, trackMenuItems } from "../lib/trackActions";
 import { downloadAll } from "../lib/downloads";
 import { copyLink, exportPlaylist, youtubePlaylistLink } from "../lib/playlistShare";
 import { useDrag } from "../lib/dnd";
@@ -142,6 +142,7 @@ export function RemotePlaylistView({ playlistId }: { playlistId: string }) {
               { label: "Export playlist", icon: FileDown, disabled: !tracks.length, action: () => void exportPlaylist(page.title, tracks) },
               { label: "Download all", action: () => downloadAll(tracks, "this playlist") },
               { label: "Copy link", action: () => copyLink(youtubePlaylistLink(playlistId)) },
+              ...shareItem(attachmentDraft(page.title, { kind: "yt_playlist", browseId: playlistId, title: page.title, thumb: page.thumb })),
             ])
           }
           title="More options"

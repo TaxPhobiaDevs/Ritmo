@@ -38,7 +38,7 @@ import { addSongsToPlaylists, staysOnDevice, toggleLikeSong } from "../lib/devic
 import { upgradeArtwork } from "../lib/artwork";
 import { CreateMenu } from "./CreateMenu";
 import { askForNewFolder, folderMenuItems, playlistThumb, rowIsOpen } from "../lib/collection";
-import { playlistOwnItems } from "../lib/trackActions";
+import { playlistDraft, playlistOwnItems, shareItem } from "../lib/trackActions";
 import { draggingFromPlaylist, dragHasAlbum, dragHasArtist, dragHasPlaylist, dragHasTrack, readAlbum, readArtist, readPlaylist, readTrack, type AlbumPayload, type ArtistPayload, type PlaylistPayload } from "../lib/dnd";
 import { requireBridge } from "../lib/bridge";
 import { downloadAll, startDownload } from "../lib/downloads";
@@ -618,6 +618,7 @@ function LibraryPill({
           icon: playlist.pinned ? PinOff : Pin,
           action: () => useLibrary.getState().togglePinPlaylist(playlist.id),
         },
+        ...shareItem(playlistDraft(playlist.name, playlist.tracks)),
         ...playlistOwnItems(playlist),
       ]);
       return;

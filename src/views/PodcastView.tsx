@@ -4,11 +4,11 @@
  * AutoPlay (they carry `episode: true`).
  */
 import { useEffect, useState } from "react";
-import { Mic, MoreHorizontal, Play } from "lucide-react";
+import { Mic, MoreHorizontal, Play, Send } from "lucide-react";
 import { Artwork, EqBars, ErrorState, HeroSkeleton, ListSkeleton } from "../components/primitives";
 import { FitText } from "../components/FitText";
 import { PAGE_TITLE_SIZE, titleStep } from "../lib/format";
-import { trackMenuItems } from "../lib/trackActions";
+import { attachmentDraft, trackMenuItems } from "../lib/trackActions";
 import { usePlayer, useTrackPlayback } from "../stores/player";
 import { useUI } from "../stores/ui";
 import type { PodcastEpisode, PodcastPage } from "../types";
@@ -90,6 +90,7 @@ export function PodcastView({ id }: { id: string }) {
   }
 
   const latest = page.episodes[0];
+  const share = attachmentDraft(page.title, { kind: "podcast", browseId: id, title: page.title, author: page.author, thumb: page.thumb });
   return (
     <div className="space-y-6 pb-12">
       <header className="flex flex-col sm:flex-row gap-6 items-start animate-slide-up">
@@ -110,6 +111,15 @@ export function PodcastView({ id }: { id: string }) {
             >
               <Play className="w-4 h-4 fill-current" />
               Play latest episode
+            </button>
+          )}
+          {share && (
+            <button
+              onClick={() => useUI.getState().openShare(share)}
+              className={`mt-4 ${latest ? "ml-2" : ""} inline-flex items-center gap-2 h-11 px-5 rounded-full border border-[var(--border-subtle)] bg-ink-hi/[0.07] text-ink-hi text-[14px] font-semibold hover:bg-ink-hi/[0.13] transition-all active:scale-[0.98]`}
+            >
+              <Send className="w-4 h-4" />
+              Send to friend
             </button>
           )}
         </div>

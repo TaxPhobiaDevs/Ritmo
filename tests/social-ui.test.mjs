@@ -18,7 +18,7 @@ const bridge = new Proxy({}, {
     if (typeof name !== "string" || name.startsWith("on")) return () => () => undefined;
     return async (...args) => {
       calls.push([name, ...args]);
-      return answers[name] ?? null;
+      return typeof answers[name] === "function" ? answers[name](...args) : answers[name] ?? null;
     };
   },
 });
@@ -44,6 +44,8 @@ const { outputFiles } = await build({
       `export { ChatAttachmentCard } from "./src/components/social/ChatAttachmentCard";`,
       `export { SharedPlaylistModal } from "./src/components/social/SharedPlaylistModal";`,
       `export { useLibrary } from "./src/stores/library";`,
+      `export { ShareToFriendModal } from "./src/components/social/ShareToFriendModal";`,
+      `export { trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft } from "./src/lib/trackActions";`,
     ].join("\n"),
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
     loader: "tsx",
@@ -54,7 +56,7 @@ const { outputFiles } = await build({
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary } = module.exports;
+const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft } = module.exports;
 
 const SAM = { userId: "sam", displayName: "Sam", handle: "sam", avatarUrl: null };
 const profile = { userId: "me", displayName: "Me", handle: null, avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: null, showOnline: true, shareListening: true, allowRoomInvites: true };
@@ -69,7 +71,7 @@ async function mount(element, { mode = "account", social = {}, replies = {} } = 
   calls = [];
   answers = { socialConnect: "connecting", ...replies };
   useSession.setState({ mode, userId: "acct" });
-  useUI.setState({ view: { name: "social" }, navPast: [], navFuture: [], addFriend: null });
+  useUI.setState({ view: { name: "social" }, navPast: [], navFuture: [], addFriend: null, shareDraft: null });
   useSocial.setState({ ...initialSocial, ready: true, connection: "connected", profile, ...social }, true);
   const root = createRoot(document.getElementById("root"));
   await act(async () => root.render(element));
@@ -306,5 +308,88 @@ test("pressing Save twice saves one playlist", async () => {
     assert.equal(useLibrary.getState().playlists.length, before + 1);
   } finally {
     await h.close();
+  }
+});
+
+const local = { ...track, id: "local:a", localPath: "C:/a.mp3" };
+
+test("a song of this computer has no Send to friend row, and a playlist's own rows are unchanged", () => {
+  const rows = (items) => items.map((i) => i.label).filter(Boolean);
+  assert.ok(rows(trackMenuItems(track)).includes("Send to friend"));
+  assert.ok(!rows(trackMenuItems(local)).includes("Send to friend"));
+  assert.equal(trackDraft(local), null);
+  assert.equal(playlistDraft("Mine", [local]), null);
+  assert.deepEqual(shareItem(null), []);
+  assert.ok(!rows(playlistOwnItems({ id: "p", name: "Mine", tracks: [track] })).includes("Send to friend"));
+});
+
+const friend = (i) => ({ userId: `f${i}`, displayName: `Friend ${String(i).padStart(2, "0")}`, handle: null, avatarUrl: null, sinceMs: 1 });
+const sharing = (count, replies) => ({
+  social: { friends: Array.from({ length: count }, (_, i) => friend(i)), conversations: Array.from({ length: count }, (_, i) => chat({ id: `c${i}`, peer: friend(i) })) },
+  replies,
+});
+const boxes = (h) => h.$$('[role="checkbox"]');
+
+test("one of three fails: it stays selected, and the second press repeats its id without a second snapshot", async () => {
+  let fails = 1;
+  const card = { kind: "playlist_snapshot", shareId: "s", name: "Mix", trackCount: 1, totalDurationSec: 100, coverThumbs: [] };
+  const h = await mount(React.createElement(ShareToFriendModal), sharing(3, {
+    socialCreateSharedPlaylist: card,
+    socialSendMessage: (input) => {
+      if (input.conversationId === "c2" && fails-- > 0) throw new Error("offline");
+      return message({ id: input.id, conversationId: input.conversationId, senderId: "me" });
+    },
+  }));
+  try {
+    await h.run(() => useUI.getState().openShare(playlistDraft("Mix", [track])));
+    for (let i = 0; i < 3; i++) await h.press(boxes(h)[i]);
+    await h.press(h.button("Send"));
+    assert.deepEqual(boxes(h).map((b) => b.getAttribute("aria-checked")), ["false", "false", "true"]);
+    const sends = () => calls.filter(([n]) => n === "socialSendMessage").map(([, m]) => m);
+    assert.equal(sends().length, 3);
+    await h.press(h.button("Send"));
+    assert.equal(sends().length, 4);
+    assert.equal(sends()[3].id, sends().find((m) => m.conversationId === "c2").id);
+    assert.equal(calls.filter(([n]) => n === "socialCreateSharedPlaylist").length, 1);
+    assert.equal(useUI.getState().shareDraft, null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("songs of this computer are counted out loud", async () => {
+  const h = await mount(React.createElement(ShareToFriendModal), sharing(1));
+  try {
+    const locals = [1, 2, 3].map((i) => ({ ...local, id: `local:${i}` }));
+    await h.run(() => useUI.getState().openShare(playlistDraft("Mix", [...locals, track, { ...track, id: "aaaaaaaaaaa" }])));
+    assert.ok(h.text().includes("2 songs"));
+    assert.ok(h.text().includes("3 songs on this computer can't be sent"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("the 11th friend cannot be selected", async () => {
+  const h = await mount(React.createElement(ShareToFriendModal), sharing(11));
+  try {
+    await h.run(() => useUI.getState().openShare(trackDraft(track)));
+    for (let i = 0; i < 11; i++) await h.press(boxes(h)[i]);
+    assert.equal(boxes(h).filter((b) => b.getAttribute("aria-checked") === "true").length, 10);
+    assert.ok(boxes(h)[10].disabled);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a guest or a person with no friends gets one button", async () => {
+  for (const [options, label] of [[{ mode: "guest" }, "Sign in with Google"], [{}, "Add friend"]]) {
+    const h = await mount(React.createElement(ShareToFriendModal), options);
+    try {
+      await h.run(() => useUI.getState().openShare(trackDraft(track)));
+      assert.ok(h.button(label), label);
+      assert.ok(!h.button("Send"));
+    } finally {
+      await h.close();
+    }
   }
 });

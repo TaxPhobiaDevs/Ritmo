@@ -23,7 +23,7 @@
  *    / miniplayer / fullscreen — 16px icons white @70% → white on hover
  */
 import { useEffect, useRef, useState } from "react";
-import { Airplay, Cast, Heart, ListMusic, ListPlus, Loader2, Moon, Play, Users } from "lucide-react";
+import { Airplay, Cast, Heart, ListMusic, ListPlus, Loader2, Moon, Play, Send, Users } from "lucide-react";
 import { openNativeRoutePicker } from "../lib/audio";
 import { capabilities, isAndroid, isMobile } from "../lib/platform";
 import { useViewport } from "../lib/viewport";
@@ -53,6 +53,7 @@ import { useLibrary } from "../stores/library";
 import { usePlayer, shownTrack } from "../stores/player";
 import { useSettings } from "../stores/settings";
 import { useUI, type MenuItem } from "../stores/ui";
+import { trackDraft } from "../lib/trackActions";
 import { upgradeArtwork } from "../lib/artwork";
 import { useDrag } from "../lib/dnd";
 import { shortTitle } from "../lib/format";
@@ -532,6 +533,18 @@ export function PlayerBar({
         {/* Right — lyrics, queue, volume, miniplayer, fullscreen. */}
         <div className="flex items-center justify-end">
           <SleepTimerButton />
+          {/* Narrower bars have no room; the song's menu has the same row there. */}
+          {!isMobile && !isMedium && track && !track.localPath && !track.id.startsWith("local:") && (
+            <BarButton
+              onClick={() => {
+                const draft = trackDraft(track);
+                if (draft) useUI.getState().openShare(draft);
+              }}
+              title="Send to friend"
+            >
+              <Send size={16} strokeWidth={2} />
+            </BarButton>
+          )}
           <BarButton onClick={toggleLyrics} title="Lyrics" active={lyricsCenter}>
             <SpLyrics />
           </BarButton>

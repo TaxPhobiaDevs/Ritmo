@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Heart, ListPlus, MoreHorizontal, Play, Shuffle, User } from "lucide-react";
 import { Artwork, ErrorState, HeroSkeleton, ListSkeleton, ShelfScroller, TrackRow } from "../components/primitives";
-import { trackMenuItems } from "../lib/trackActions";
+import { attachmentDraft, shareItem, trackMenuItems } from "../lib/trackActions";
 import { useDrag } from "../lib/dnd";
 import { shortTitle, titleStep } from "../lib/format";
 import { FitText } from "../components/FitText";
@@ -300,6 +300,7 @@ export function ArtistView({ artistId }: { artistId: string }) {
           }
         },
       },
+      ...shareItem(attachmentDraft(profile.name, { kind: "artist", browseId: artistId, name: profile.name, thumb: profile.thumb })),
     ]);
   };
 
