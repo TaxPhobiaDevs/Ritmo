@@ -24,7 +24,7 @@ import { CollectionHero, HERO_PLAY } from "../components/CollectionHero";
 import { HERO_ROUND } from "../components/PlaylistHero";
 import { PlayingLight, useRowLight } from "../components/RowLight";
 import { Artwork, EmptyState, TrackRow } from "../components/primitives";
-import { playlistHeaderItems, playlistMenuItems } from "../lib/trackActions";
+import { playlistDraft, playlistHeaderItems, playlistMenuItems, shareItem } from "../lib/trackActions";
 import { useDrag } from "../lib/dnd";
 import { useSortable, type SortableDragProps } from "../lib/useSortable";
 import { collectionFacts } from "../lib/collection";
@@ -144,6 +144,7 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
           ...(playlist.cover ? [{ label: "Remove cover", icon: ImageOff, action: () => useLibrary.getState().setPlaylistCover(playlist.id, null) }] : []),
         ],
       },
+      ...shareItem(playlistDraft(playlist.name, tracks)),
       renameItem,
       deleteItem,
     ]);

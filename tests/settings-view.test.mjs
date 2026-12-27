@@ -31,6 +31,7 @@ const { outputFiles } = await build({
       `export { usePanelLayout } from "./src/stores/panelLayout";`,
       `export { useUI } from "./src/stores/ui";`,
       `export { useSession } from "./src/lib/session";`,
+      `export { useSocial, initialSocial } from "./src/stores/social";`,
       `export { MoveToDrive } from "./src/components/MoveToDrive";`,
     ].join("\n"),
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
@@ -42,7 +43,7 @@ const { outputFiles } = await build({
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { SettingsView, useSettings, usePanelLayout, useUI, useSession, MoveToDrive } = module.exports;
+const { SettingsView, useSettings, usePanelLayout, useUI, useSession, MoveToDrive, useSocial, initialSocial } = module.exports;
 
 globalThis.ResizeObserver = class {
   observe() {}
@@ -361,6 +362,146 @@ test("the search finds every setting by its name, in whichever category it lives
   }
 });
 
+const FRIEND_SETTINGS = ["Friend code", "Handle", "Show when you're online", "Share what you're listening to", "Allow Room invites", "Blocked people"];
+const PROFILE = { userId: "me", displayName: "Me", handle: "me_1", avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: "me_2", showOnline: true, shareListening: true, allowRoomInvites: true };
+
+test("with a friends profile loaded, the search finds the friends settings too", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE }, true);
+  const h = await mount();
+  try {
+    for (const name of FRIEND_SETTINGS) {
+      await h.search(name);
+      assert.ok(h.$$("[data-setting-row]").some((r) => h.shown(r) && r.textContent.includes(name)), `"${name}" is found`);
+    }
+    assert.ok(h.$(".st-content, body").textContent.includes("Your picture in Rooms, friends and chats, or stay with initials"));
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
+test("without a profile only Friend code shows, and opening Settings asks the server nothing", async () => {
+  useSocial.setState(initialSocial, true);
+  const asked = [];
+  const real = globalThis.ritmo;
+  globalThis.ritmo = new Proxy(real, { get: (t, k) => (String(k).startsWith("social") ? async () => asked.push(k) : t[k]) });
+  Object.assign(globalThis.ritmo, { socialConnect: undefined });
+  const h = await mount();
+  try {
+    assert.ok(h.row("Friend code").textContent.includes("Open Friends"));
+    for (const name of FRIEND_SETTINGS.slice(1)) assert.ok(!h.row(name), name);
+    assert.deepEqual(asked, []);
+  } finally {
+    globalThis.ritmo = real;
+    await h.close();
+  }
+});
+
+test("a switch or a handle the server refuses goes back", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE, connection: "connected" }, true);
+  const h = await mount();
+  const patches = [];
+  window.ritmo.socialUpdateProfile = async (patch) => {
+    patches.push(patch);
+    throw new Error("no");
+  };
+  try {
+    const toggle = () => h.row("Allow Room invites").querySelector("[role=switch]");
+    await h.press(toggle());
+    assert.equal(toggle().getAttribute("aria-checked"), "true");
+    assert.equal(useSocial.getState().profile.allowRoomInvites, true);
+
+    const input = h.$("input[aria-label='Handle']");
+    assert.equal(input.placeholder, "me_2");
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    const type = (v) => act(async () => {
+      setter.call(input, v);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    const save = () => [...h.row("Handle").querySelectorAll("button")].find((b) => b.textContent === "Save");
+    await type("a!");
+    assert.ok(h.row("Handle").textContent.includes("3 to 20"));
+    assert.ok(save().disabled);
+    await type("new_name");
+    assert.equal(patches.length, 1, "nothing is saved while typing");
+    await h.press(save());
+    assert.deepEqual(patches[1], { handle: "new_name" });
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
+const typeHandle = (input, v) => act(async () => {
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, v);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+});
+
+test("a refused handle stays typed, and an emptied one removes the handle", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE, connection: "connected" }, true);
+  const h = await mount();
+  const patches = [];
+  window.ritmo.socialUpdateProfile = async (patch) => {
+    patches.push(patch);
+    if (patch.handle) throw new Error("That name is taken");
+    return { ...PROFILE, handle: null };
+  };
+  try {
+    const input = () => h.$("input[aria-label='Handle']");
+    const save = () => [...h.row("Handle").querySelectorAll("button")].find((b) => b.textContent === "Save");
+    await typeHandle(input(), "taken_name");
+    await h.press(save());
+    assert.equal(input().value, "taken_name");
+    await typeHandle(input(), "");
+    await h.press(save());
+    assert.deepEqual(patches.at(-1), { handle: "" });
+    assert.equal(useSocial.getState().profile.handle, null);
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
+test("two quick switches end on the last choice", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE, connection: "connected" }, true);
+  const h = await mount();
+  // A server that answers in the order it likes, with what it holds after each change.
+  let held = { ...PROFILE };
+  const waiting = [];
+  window.ritmo.socialUpdateProfile = (patch) => new Promise((resolve) => waiting.push(() => resolve((held = { ...held, ...patch }))));
+  try {
+    const toggle = () => h.row("Allow Room invites").querySelector("[role=switch]");
+    await h.press(toggle());
+    await h.press(toggle());
+    while (waiting.length) await act(async () => waiting.pop()());
+    assert.equal(useSocial.getState().profile.allowRoomInvites, true);
+    assert.equal(held.allowRoomInvites, true);
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
+test("a save still waiting its turn is not sent for the next account", async () => {
+  useSocial.setState({ ...initialSocial, profile: PROFILE, connection: "connected" }, true);
+  const h = await mount();
+  const waiting = [];
+  window.ritmo.socialUpdateProfile = (patch) => new Promise((resolve) => waiting.push(() => resolve({ ...PROFILE, ...patch })));
+  try {
+    const toggle = () => h.row("Allow Room invites").querySelector("[role=switch]");
+    await h.press(toggle());
+    await h.press(toggle());
+    const next = { ...PROFILE, userId: "someone-else" };
+    await act(async () => useSocial.setState({ profile: next }));
+    await act(async () => waiting.pop()());
+    assert.equal(waiting.length, 0);
+    assert.deepEqual(useSocial.getState().profile, next);
+  } finally {
+    useSocial.setState(initialSocial, true);
+    await h.close();
+  }
+});
+
 test("typing a category's name shows all of it; nothing matching says so; Escape clears", async () => {
   const h = await mount();
   try {
@@ -483,6 +624,13 @@ test("Google wanting a fresh sign-in: the card says sync is paused and offers to
     const titles = h.$$(".st-row-title").map((t) => t.textContent);
     assert.ok(titles.includes("Sign in to Google again"));
     assert.ok(!titles.includes("Google Drive sync"));
+    // Given up on: the account is still here, and main told its friends goodbye before the window opened.
+    const connects = [];
+    window.ritmo.socialConnect = async (create) => { connects.push(create); return "offline"; };
+    window.ritmo.authSignInDrive = async () => { throw new Error("Sign-in cancelled."); };
+    await h.press(h.$$(".st-btn").find((b) => b.textContent.trim() === "Sign in"));
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    assert.deepEqual(connects, [false], "friends are connected again, without a sign-in of their own");
   } finally {
     await h.close();
   }
@@ -495,8 +643,10 @@ test("the move card shows main's own words, without Electron's wrapper or the er
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   let attempts = 0;
   let closed = 0;
+  const connects = [];
   window.ritmo = {
     ...globalThis.ritmo,
+    socialConnect: async (create) => { connects.push(create); return "offline"; },
     authMoveToDrive: async () => {
       attempts++;
       throw new Error("Error invoking remote method 'auth:moveToDrive': GoogleAuthError: Google sign-in isn't set up in this build of Ritmo.");
@@ -510,6 +660,7 @@ test("the move card shows main's own words, without Electron's wrapper or the er
     assert.match(document.getElementById("mv-lede").textContent, /retiring usernames and passwords/);
     await act(async () => { button("Continue with Google").click(); await new Promise((r) => setTimeout(r, 10)); });
     assert.equal(attempts, 1);
+    assert.deepEqual(connects, [false], "friends, told goodbye before the sign-in, are connected again");
     assert.equal(document.querySelector("[role=alert]")?.textContent, "Google sign-in isn't set up in this build of Ritmo.");
     assert.equal(button("Continue with Google").disabled, false, "it can be tried again");
     await act(async () => button("Not now").click());

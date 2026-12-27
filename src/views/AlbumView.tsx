@@ -8,7 +8,7 @@
 import { useEffect, useState } from "react";
 import { Disc3, ListPlus, MoreHorizontal, Play, Shuffle, User } from "lucide-react";
 import { ErrorState, HeroSkeleton, ListSkeleton, TrackRow } from "../components/primitives";
-import { trackMenuItems } from "../lib/trackActions";
+import { attachmentDraft, shareItem, trackMenuItems } from "../lib/trackActions";
 import { downloadAll } from "../lib/downloads";
 import { copyLink, youtubeAlbumLink } from "../lib/playlistShare";
 import { useDrag } from "../lib/dnd";
@@ -179,6 +179,7 @@ export function AlbumView({ albumId }: { albumId: string }) {
                     action: () => downloadAll(tracks, `"${album.title}"`),
                   },
                   { label: "Copy link", action: () => copyLink(youtubeAlbumLink(albumId)) },
+                  ...shareItem(attachmentDraft(album.title, { kind: "album", browseId: albumId, title: album.title, artist: album.artist, year: album.year, thumb: album.thumb })),
                 ])
               }
               title="More options"

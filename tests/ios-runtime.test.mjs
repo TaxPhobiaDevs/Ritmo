@@ -13,6 +13,7 @@ import * as nodeCrypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { fakeRealtime, logoutGate } from "./helpers/social-sdk.mjs";
 
 import { sha1Hex, sha256Hex, sha256Base64Url, hmacSha1, hmacSha256, randomBytes, randomUuid } from "../.test-build/iso-crypto.mjs";
 import { aesGcmOpen, aesGcmSeal } from "../.test-build/iso-aes-gcm.mjs";
@@ -987,6 +988,7 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
     const disk = new Map();
     const idTokenCalls = [];
     const displayNameCalls = [];
+    const trail = []; // the goodbyes and sign-outs, in the order the server gets them
     let googleTokenCount = 0;
     const latestTokens = [];
     const warnings = [];
@@ -1090,7 +1092,13 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
               bodyBase64: Buffer.from(JSON.stringify(makeSessionJson())).toString("base64"),
             };
           }
+          if (url.startsWith(`${SUPABASE_URL}/rest/v1/rpc/social_`)) {
+            const fn = url.split("/rpc/")[1];
+            if (fn === "social_heartbeat") trail.push(`heartbeat online=${JSON.parse(bodyStr).p_online}`);
+            return { status: 200, statusText: "OK", headers: { "content-type": "application/json" }, bodyBase64: Buffer.from("[]").toString("base64") };
+          }
           if (url.startsWith(`${SUPABASE_URL}/auth/v1/logout`)) {
+            trail.push("logout");
             return { status: 204, statusText: "No Content", headers: {}, bodyBase64: "" };
           }
           if (url.startsWith(`${SUPABASE_URL}/rest/v1/display_names`)) {
@@ -1118,6 +1126,7 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
       disk,
       idTokenCalls,
       displayNameCalls,
+      trail,
       warnings,
       latestTokens,
       restoreWarn: () => {
@@ -1132,7 +1141,13 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
     {
       const h = await createHarness("ok");
       try {
+        // A guest has no account for friends and chat.
+        await assert.rejects(h.host.dispatch("social:listConversations", []), /need an account/);
         await h.host.dispatch("auth:signInDrive", []);
+        // Without `create`, a Drive account is only looked up: no sign-in to Ritmo's server starts.
+        assert.equal(await h.host.dispatch("social:connect", [false]), "offline");
+        assert.equal(await h.host.dispatch("social:connect", ["yes"]), "offline");
+        assert.equal(h.idTokenCalls.length, 0);
         await h.host.dispatch("room:create", []).catch(() => undefined);
         assert.equal(h.idTokenCalls.length, 1);
         assert.equal(h.idTokenCalls[0].provider, "google");
@@ -1140,13 +1155,19 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
         assert.ok(h.disk.has("rooms-auth.json"), "rooms-auth.json must be flushed to disk");
         assert.equal(h.displayNameCalls.length, 1, "display_names upsert must run when binding Rooms account");
 
+        assert.deepEqual(await h.host.dispatch("social:listConversations", []), []);
+        h.trail.length = 0;
         await h.host.dispatch("auth:signOut", []);
+        assert.deepEqual(h.trail, ["heartbeat online=false", "logout"], "auth:signOut says goodbye while still signed in");
         assert.equal(JSON.parse(h.disk.get("rooms-auth.json") ?? "null"), null, "auth:signOut must clear rooms-auth.json");
 
         await h.host.dispatch("auth:signInDrive", []);
         await h.host.dispatch("room:create", []).catch(() => undefined);
         assert.ok(JSON.parse(h.disk.get("rooms-auth.json") ?? "null")?.sealed);
+        await h.host.dispatch("social:listConversations", []);
+        h.trail.length = 0;
         await h.host.dispatch("app:resetData", []);
+        assert.deepEqual(h.trail, ["heartbeat online=false", "logout"], "app:resetData says goodbye while still signed in");
         assert.equal(JSON.parse(h.disk.get("rooms-auth.json") ?? "null"), null, "app:resetData must clear rooms-auth.json");
       } finally {
         h.restoreWarn();
@@ -1160,7 +1181,7 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
         await h.host.dispatch("auth:signInDrive", []);
         await assert.rejects(
           () => h.host.dispatch("room:create", []),
-          /Rooms aren't set up for this app's Google sign-in on Ritmo's server yet\./
+          /Google sign-in isn't set up on Ritmo's server yet\./
         );
         const signInWarn = h.warnings.find((w) => w.includes("[ritmo] rooms sign-in failed:"));
         assert.ok(signInWarn, `expected safe rooms sign-in warning, got: ${JSON.stringify(h.warnings)}`);
@@ -1190,3 +1211,133 @@ test("Rooms Google sign-in persists rooms-auth, upserts display_names, cleans up
     globalThis.fetch = origFetch;
   }
 });
+
+async function socialHost() {
+  const built = await build({
+    entryPoints: [fileURLToPath(new URL("../backend/runtime/ios-backend.ts", import.meta.url))],
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    write: false,
+    logLevel: "silent",
+    define: { __RITMO_SUPABASE_URL__: '"https://mock-proj.supabase.co"', __RITMO_SUPABASE_KEY__: '"sb_publishable_mock_key"' },
+    plugins: [{
+      name: "fake-server",
+      setup(b) {
+        b.onResolve({ filter: /^@supabase\/supabase-js$|\/rooms-auth$/ }, (args) => ({ path: args.path, namespace: "fake" }));
+        b.onLoad({ filter: /.*/, namespace: "fake" }, (args) => ({
+          contents: args.path.startsWith("@")
+            ? "export const createClient = () => globalThis.__FAKE_SUPABASE__;"
+            : `export const onRoomsAuthSignedOut = (fn) => { globalThis.__ROOMS_SIGNED_OUT__ = fn; };
+               export const signOut = async () => {};
+               export const currentRoomsAccount = async () => null;
+               export const roomsAccount = currentRoomsAccount;`,
+        }));
+      },
+    }],
+  });
+  // A query of its own per host, so each test gets fresh service modules.
+  const url = `data:text/javascript;base64,${Buffer.from(`${built.outputFiles[0].text}\n//${Math.random()}`).toString("base64")}`;
+  const { createIosBackendHost } = await import(url);
+
+  const realtime = fakeRealtime();
+  const h = { realtime, emitted: [], user: "A", logout: null, reset: null };
+  let authChanged;
+  const signedIn = async () => {
+    const session = { access_token: "test", refresh_token: "test", user: { id: h.user }, expires_at: 4_000_000_000 };
+    authChanged?.("SIGNED_IN", session);
+    return { data: { session, user: session.user }, error: null };
+  };
+  globalThis.__FAKE_SUPABASE__ = {
+    ...realtime,
+    auth: {
+      onAuthStateChange(fn) { authChanged = fn; },
+      signInWithPassword: signedIn,
+      signUp: signedIn,
+      async signOut() {
+        h.logout?.arrive();
+        await h.logout?.released;
+        authChanged?.("SIGNED_OUT", null);
+        return { error: null };
+      },
+    },
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+      insert: async () => ({ error: null }),
+      upsert: async () => ({ error: null }),
+    }),
+  };
+  const host = createIosBackendHost({
+    invoke: async (cmd) => {
+      if (cmd === "mobile_runtime_init") {
+        return { paths: { userData: "/data", appData: "/data", downloads: "/data/dl", music: "/data/music", appPath: "" }, masterKeyHex: "55".repeat(32) };
+      }
+      if (cmd === "mobile_store_reset") {
+        h.reset?.arrive();
+        await h.reset?.released;
+      }
+      return cmd === "mobile_store_snapshot" ? {} : null;
+    },
+    emitEvent: (name, payload) => h.emitted.push([name, payload]),
+    target: "ios",
+  });
+  h.call = (method, ...args) => host.dispatch(method, args);
+  return h;
+}
+
+const settled = () => new Promise((r) => setTimeout(r, 20));
+
+/** After the change, the channel of the old account is gone and says nothing to the page. */
+function assertForgotten(h, channel) {
+  h.emitted.length = 0;
+  channel?.emit("state_changed", {});
+  assert.deepEqual(h.emitted, []);
+  assert.equal(h.realtime.open.has("user:A"), false);
+}
+
+test("mobile binds friends and chat: an account to run as, events to the page, and Rooms' sign-out", async () => {
+  const h = await socialHost();
+  await h.call("auth:signIn", "alice", "password");
+  assert.notEqual(await h.call("social:connect", false), "offline");
+  await settled();
+  h.emitted.length = 0;
+  h.realtime.open.get("user:A").emit("state_changed", {});
+  assert.deepEqual(h.emitted, [["social:event", { kind: "state_changed" }]]);
+  globalThis.__ROOMS_SIGNED_OUT__();
+  await settled();
+  assert.equal(h.realtime.open.size, 0);
+});
+
+for (const [method, held] of [["auth:signOut", "logout"], ["app:resetData", "reset"]]) {
+  test(`mobile: a window coming back during ${method} leaves nothing of the old account behind`, async () => {
+    const h = await socialHost();
+    await h.call("auth:signIn", "alice", "password");
+    await h.call("social:connect", true);
+    const gate = (h[held] = logoutGate());
+    const leaving = h.call(method);
+    await gate.reached;
+    await h.call("social:connect", false);
+    await settled();
+    const channel = h.realtime.open.get("user:A");
+    gate.release();
+    await leaving;
+    assert.equal(await h.call("social:connect", false), "offline");
+    assertForgotten(h, channel);
+  });
+}
+
+for (const method of ["auth:signIn", "auth:signUp"]) {
+  test(`mobile: ${method} as B after A leaves nothing of A`, async () => {
+    const h = await socialHost();
+    await h.call("auth:signIn", "alice", "password");
+    await h.call("social:connect", true);
+    await settled();
+    const channel = h.realtime.open.get("user:A");
+    h.user = "B";
+    await h.call(method, "bob", "valid-password-123", "Bob");
+    await settled();
+    assertForgotten(h, channel);
+    await h.call("social:connect", true);
+    assert.deepEqual([...h.realtime.open.keys()], ["user:B"]);
+  });
+}

@@ -16,6 +16,8 @@ async function harness({ legacyStores = false } = {}) {
   if (legacyStores) source = source.replaceAll("assertRendererStore(name);", "");
   const { code } = await transform(source, { loader: "ts", format: "cjs" });
   const calls = [];
+  const social = srcModule("../backend/services/social");
+  social.bindSocialAccount(async () => { calls.push(["socialAccount"]); return null; });
   const module = { exports: {} };
   vm.runInNewContext(code, {
     module, exports: module.exports, console, URL, __dirname: root,
@@ -61,6 +63,7 @@ async function harness({ legacyStores = false } = {}) {
         publicPlaylist: (link) => { calls.push(["applePlaylist", link]); return { name: "x", songs: [], total: 0 }; },
         applePlaylist: (id) => { calls.push(["appleLibraryPlaylist", id]); return { name: "x", songs: [], total: 0 }; },
       };
+      if (name === "./services/social") return social;
       if (name === "./services/rooms") return {
         onRoomChange() {},
         onRoomEphemeral() {},
@@ -125,6 +128,13 @@ test("library:addFolders cannot mint filesystem approvals from renderer input", 
 });
 
 const VIDEO = "dQw4w9WgXcQ";
+
+test("social:openDm refuses an id that isn't one before anything reaches the server", async () => {
+  const h = await harness();
+  await assert.rejects(h.call("social:openDm", "not-a-uuid"), /That isn't a valid id/);
+  assert.deepEqual(h.calls, [], "no account asked for, so nothing sent");
+  await assert.rejects(h.call("social:openDm", "3f2b8c1e-9a4d-4e7f-8b21-6c5d0a9e1f34"), /need an account/);
+});
 
 test("stream:resolve takes only a bare 11-character YouTube id", async () => {
   const h = await harness();

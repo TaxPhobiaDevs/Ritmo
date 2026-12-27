@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityDays, biggestDay, creditArtists, creditNames, fmtHours, journalReplay, peakHour, streaks } from "../.test-build/replay-format.mjs";
+import { activityDays, biggestDay, creditArtists, creditNames, fmtHours, journalReplay, peakHour, sharedTops, streaks } from "../.test-build/replay-format.mjs";
 import { fmtTotal } from "../.test-build/format.mjs";
 
 test("listening time reads naturally", () => {
@@ -170,4 +170,13 @@ test("the calendar: whole weeks from the locale's first weekday, days ahead mark
   const sunday = calendarWeeks("2026-11-01", "2026-11-30", days, "2026-11-03", 0);
   assert.equal(sunday[0][0].date, "2026-11-01", "a Sunday week starts on the 1st");
   assert.equal(sunday.length, 5);
+});
+
+test("a shared Replay names nothing that only songs of this computer back", () => {
+  const t = (id, artist, album, extra = {}) => ({ id, title: id, artist, album, thumb: "", duration: 1, ...extra });
+  const tracks = [t("local:1", "Me Myself", "Demos"), t("dl", "Home Band", "Tapes", { localPath: "C:/x.m4a" }), t("yt1", "Band & Guest", "Record")];
+  const artists = [{ name: "Me Myself" }, { name: "Home Band" }, { name: "Guest" }];
+  const albums = [{ name: "Demos", artist: "Me Myself" }, { name: "Tapes", artist: "Home Band" }, { name: "Record", artist: "Band & Guest" }];
+  assert.deepEqual(sharedTops(tracks, artists, albums), { track: tracks[2], artist: artists[2], album: albums[2] });
+  assert.deepEqual(sharedTops(tracks.slice(0, 2), artists, albums), { track: undefined, artist: undefined, album: undefined });
 });

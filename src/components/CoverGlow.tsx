@@ -79,6 +79,7 @@ export function CoverGlow() {
     viewName === "ytplaylist" ||
     viewName === "settings" ||
     viewName === "room" ||
+    viewName === "social" ||
     collectionHero
   )
     return null;

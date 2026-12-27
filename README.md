@@ -214,7 +214,7 @@ RITMO_DISCORD_CLIENT_ID=your-18-digit-discord-app-id
 > **Important:** `RITMO_SUPABASE_URL` must be the base project URL (`https://<project-ref>.supabase.co`) **without** `/rest/v1`.
 
 #### Supabase setup for Rooms
-1. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql) followed by the migrations in [`supabase/migrations/`](supabase/migrations/) in order (`0001` through `0008-rooms-v2.sql`).
+1. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql) followed by the migrations in [`supabase/migrations/`](supabase/migrations/) in order (`0001` through `0011-friends-and-chat.sql`).
 2. If **"Grant API access to new tables automatically"** is disabled on your project, also run:
    ```sql
    GRANT USAGE ON SCHEMA public TO anon, authenticated;
@@ -242,7 +242,7 @@ npm run dist:local                               # Full local Tauri v2 + Node 24
 
 ## Privacy
 
-Ritmo collects **no telemetry or analytics**. Your library and listening history stay on your machine, or in your own Google Drive `appDataFolder` if you opt in to Google Sign-in. Read the full [Privacy Policy](PRIVACY.md).
+Ritmo collects **no telemetry or analytics**. Your library and listening history stay on your machine, or in your own Google Drive `appDataFolder` if you opt in to Google Sign-in. The optional Rooms, friends and chat keep their data, including messages, on Ritmo's server. Read the full [Privacy Policy](PRIVACY.md).
 
 ## Credits & License
 

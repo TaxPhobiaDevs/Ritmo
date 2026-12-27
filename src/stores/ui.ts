@@ -2,7 +2,7 @@
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { create } from "zustand";
-import type { SearchFilter, Track } from "../types";
+import type { SearchFilter, SocialAttachment, Track } from "../types";
 
 export type ViewName =
   | "home"
@@ -23,6 +23,8 @@ export type ViewName =
   | "podcasts"
   | "mood"
   | "room"
+  /** friends and chats (param: the open chat's conversation id) */
+  | "social"
   | "settings"
   /** a playlist being imported (lib/importSongs) */
   | "import"
@@ -121,6 +123,13 @@ export interface DialogRequest {
   onConfirm: (value: string) => void;
 }
 
+/** What "Send to friend" is about to send. */
+export type SocialTab = "chats" | "friends";
+
+export type ShareDraft =
+  | { kind: "attachment"; label: string; attachment: SocialAttachment }
+  | { kind: "playlist"; label: string; tracks: Track[] };
+
 export interface UIState {
   view: View;
   navPast: NavEntry[];
@@ -148,6 +157,12 @@ export interface UIState {
   dialog: DialogRequest | null;
   /** songs waiting for the "Add to playlists" picker */
   playlistPicker: Track[] | null;
+  /** what the "Send to friend" window is open for */
+  shareDraft: ShareDraft | null;
+  /** the "Add friend" window is open, with this in its field */
+  addFriend: { query: string } | null;
+  /** The list Social shows. */
+  socialTab: SocialTab;
   /** Count of currently open Portal modals (registered via Modal / pushModal).
       Used to lock global keyboard shortcuts and fullscreen idle timers. */
   activeModals: number;
@@ -193,6 +208,10 @@ export interface UIState {
   closeDialog(): void;
   openPlaylistPicker(tracks: Track[]): void;
   closePlaylistPicker(): void;
+  openShare(draft: ShareDraft): void;
+  closeShare(): void;
+  openAddFriend(query?: string): void;
+  closeAddFriend(): void;
   /** Register an active modal overlay; returns an idempotent release callback. */
   pushModal(): () => void;
   bumpHomeReload(): void;
@@ -258,6 +277,9 @@ export const useUI = create<UIState>((set, get) => ({
   contextMenu: null,
   dialog: null,
   playlistPicker: null,
+  shareDraft: null,
+  addFriend: null,
+  socialTab: "chats",
   activeModals: 0,
   tintThumb: null,
   collectionHero: false,
@@ -493,6 +515,18 @@ export const useUI = create<UIState>((set, get) => ({
   },
   closePlaylistPicker() {
     set({ playlistPicker: null });
+  },
+  openShare(draft) {
+    set({ shareDraft: draft });
+  },
+  closeShare() {
+    set({ shareDraft: null });
+  },
+  openAddFriend(query = "") {
+    set({ addFriend: { query } });
+  },
+  closeAddFriend() {
+    set({ addFriend: null });
   },
   closeDialog() {
     set({ dialog: null });

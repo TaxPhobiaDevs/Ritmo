@@ -70,6 +70,7 @@ import * as persist from "./services/persist";
 import { remoteArtBytes } from "./services/remote-art";
 import * as rooms from "./services/rooms";
 import * as roomsAuth from "./services/rooms-auth";
+import * as social from "./services/social";
 import * as spotify from "./services/spotify";
 import * as stats from "./services/stats";
 import * as auth from "./services/supabase";
@@ -249,6 +250,19 @@ async function roomsAccountNow(): Promise<rooms.RoomsAccount> {
   return account;
 }
 
+/** Who friends and chat run as. Without `create`, a Drive account is only looked up, never signed in. */
+async function socialAccount({ create }: { create: boolean }): Promise<social.SocialAccount | null> {
+  const s = auth.sessionInfo();
+  if (s.mode !== "account" || !s.userId) return null;
+  return s.kind === "drive" && !create ? roomsAuth.currentRoomsAccount(s.userId) : roomsAccountNow();
+}
+
+/** Both goodbyes need the session, so they go before anything signs out; side by side, not to be slower. */
+async function leaveRoomAndSocial(): Promise<void> {
+  await Promise.all([rooms.leaveRoom().catch(() => undefined), social.shutdown()]);
+  rooms.forgetAccount(); // a room still being entered doesn't open after this
+}
+
 async function bringOldGoogleLibrary(): Promise<void> {
   const profile = auth.readProfile();
   if (profile?.mode !== "account" || profile.kind !== "drive" || !profile.userId || !accountsOpen()) return;
@@ -319,8 +333,11 @@ async function initSidecar(cfg: Partial<HostConfig>): Promise<{ ready: true }> {
   sync.bindClient(auth.getClient);
   sync.bindDriveCloud(currentDrive);
   rooms.bindRoomsAccount(roomsAccountNow);
+  social.bindSocialAccount(socialAccount);
+  social.onSocialEvent((event) => emitEvent("social:event", event));
   roomsAuth.onRoomsAuthSignedOut(() => {
     rooms.forgetAccount();
+    social.forgetAccount();
   });
   sync.bindRestoredNotifier((stores, seq) => {
     if (stores.includes("library")) downloaded.noteLibrary(null);
@@ -437,13 +454,14 @@ const uuidArg = (v: unknown): string => {
 const signInFlow = (authenticate: () => Promise<auth.SessionInfo>) =>
   transition.serializeData(async () => {
     await persist.drainWrites();
-    await rooms.leaveRoom().catch(() => undefined);
+    await leaveRoomAndSocial();
     const previous = transition.currentOwner();
     const info = await authenticate();
     const migrateGuest = previous === "guest" && info.isNewAccount === true;
     await transition.changeOwner(info.userId ?? "guest", migrateGuest);
     downloaded.noteLibrary(null);
     rooms.forgetAccount();
+    social.forgetAccount();
     if (previous !== info.userId) {
       sync.resetSyncState(info.userId ?? undefined);
       stats.reloadStore();
@@ -479,6 +497,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
     case "app:shutdown": {
       flushSyncForExit();
       void rooms.leaveRoom().catch(() => undefined);
+      void social.shutdown();
       void sync.flushPending();
       await transition.drainData().catch(() => undefined);
       await persist.drainWrites().catch(() => undefined);
@@ -667,14 +686,16 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
       return transition.serializeData(async () => {
         dataResetActive = true;
         try {
-          await rooms.leaveRoom().catch(() => undefined);
+          await leaveRoomAndSocial();
           transition.invalidateResetDocuments();
           sync.resetSyncState();
           await roomsAuth.signOut();
           await google.signOut();
           driveCloud = null;
-          rooms.forgetAccount();
           await auth.signOut();
+          // Only now: during that network logout a window could still bring the old account back.
+          rooms.forgetAccount();
+          social.forgetAccount();
           stats.resetStats();
           await Promise.all([downloads.resetDownloads(), locallib.resetLocalLibrary(), spotify.forgetSpotify(), appleMusic.forgetAppleMusic()]);
           await persist.resetAppData();
@@ -935,6 +956,58 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
     case "room:resync":
       return rooms.resync();
 
+    // Friends & chat (the service checks its own arguments)
+    case "social:connect":
+      return social.connect(params[0] === true);
+    case "social:watchTyping":
+      return social.watchTyping(params[0] as never);
+    case "social:sendTyping":
+      return social.sendTyping();
+    case "social:bootstrap":
+      return social.bootstrap();
+    case "social:updateProfile":
+      return social.updateProfile(params[0] as never);
+    case "social:lookupUser":
+      return social.lookupUser(params[0] as never);
+    case "social:sendFriendRequest":
+      return social.sendFriendRequest(params[0] as never);
+    case "social:respondFriendRequest":
+      return social.respondFriendRequest(params[0] as never, params[1] as never);
+    case "social:removeFriend":
+      return social.removeFriend(params[0] as never);
+    case "social:blockUser":
+      return social.blockUser(params[0] as never);
+    case "social:unblockUser":
+      return social.unblockUser(params[0] as never);
+    case "social:heartbeat":
+      return social.heartbeat(params[0] as never, params[1] as never);
+    case "social:friendsPresence":
+      return social.friendsPresence();
+    case "social:openDm":
+      return social.openDm(params[0] as never);
+    case "social:listConversations":
+      return social.listConversations();
+    case "social:getMessages":
+      return social.getMessages(params[0] as never, params[1] as never);
+    case "social:sendMessage":
+      return social.sendMessage(params[0] as never);
+    case "social:editMessage":
+      return social.editMessage(params[0] as never, params[1] as never);
+    case "social:deleteMessage":
+      return social.deleteMessage(params[0] as never);
+    case "social:toggleReaction":
+      return social.toggleReaction(params[0] as never, params[1] as never);
+    case "social:markRead":
+      return social.markRead(params[0] as never, params[1] as never);
+    case "social:createSharedPlaylist":
+      return social.createSharedPlaylist(params[0] as never, params[1] as never);
+    case "social:getSharedPlaylist":
+      return social.getSharedPlaylist(params[0] as never);
+    case "social:inviteToRoom":
+      return social.inviteToRoom(params[0] as never);
+    case "social:declineRoomInvite":
+      return social.declineRoomInvite(params[0] as never);
+
     // Auth & Sync
     case "auth:getSession":
       return sessionView();
@@ -950,6 +1023,8 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         const info = await auth.signInGoogle();
         if (info.isNewAccount) {
           await auth.signOut();
+          rooms.forgetAccount();
+          social.forgetAccount();
           throw new Error("No Ritmo account uses that Google account. Go back and choose Continue with Google.");
         }
         return info;
@@ -957,7 +1032,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
     case "auth:signInDrive":
       return transition.serializeData(async () => {
         await persist.drainWrites();
-        await rooms.leaveRoom().catch(() => undefined);
+        await leaveRoomAndSocial();
         const previous = transition.currentOwner();
         const { identity } = await google.signIn();
         const userId = `google:${identity.sub}`;
@@ -972,6 +1047,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         await transition.changeOwner(userId, migrateGuest);
         downloaded.noteLibrary(null);
         rooms.forgetAccount();
+        social.forgetAccount();
         if (previous !== userId) {
           sync.resetSyncState(userId);
           stats.reloadStore();
@@ -997,7 +1073,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         const before = auth.sessionInfo();
         if (before.mode !== "account" || before.kind !== "supabase") throw new Error("There's no Ritmo account to move.");
         await persist.drainWrites();
-        await rooms.leaveRoom().catch(() => undefined);
+        await leaveRoomAndSocial();
         await sync.syncNowExclusive().catch((err) => console.warn("[ritmo-sidecar] last sync before move:", err instanceof Error ? err.message : err));
         const server = auth.legacyAccount();
         const hint = auth.legacyEmail();
@@ -1011,6 +1087,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         await transition.adoptOwner(userId);
         downloaded.noteLibrary(null);
         rooms.forgetAccount();
+        social.forgetAccount();
         await spotify.moveSpotify(previousOwner, userId);
         await appleMusic.moveAppleMusic(previousOwner, userId);
         sync.resetSyncState(userId);
@@ -1044,11 +1121,14 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
         const name = normalizeDisplayName(textArg(params[0]) ?? "");
         const problem = name ? displayNameProblem(name) : null;
         if (problem) throw new Error(problem);
+        await leaveRoomAndSocial();
         await transition.changeOwner("guest", false);
         downloaded.noteLibrary(null);
         sync.resetSyncState();
         stats.reloadStore();
         const info = await auth.continueAsGuest(name || undefined);
+        rooms.forgetAccount();
+        social.forgetAccount();
         void callHost("host:reloadMain").catch(() => undefined);
         return info;
       });
@@ -1099,14 +1179,16 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
           console.error("[ritmo-sidecar] logout backup failed:", err instanceof Error ? err.message : err);
           sync.noteSyncFailure(err);
         });
-        await rooms.leaveRoom().catch(() => undefined);
+        await leaveRoomAndSocial();
         if (auth.readProfile()?.kind === "drive") {
           await roomsAuth.signOut();
           await google.signOut();
           driveCloud = null;
         }
-        rooms.forgetAccount();
         const info = await auth.signOut();
+        // Only now: during that network logout a window could still bring the old account back.
+        rooms.forgetAccount();
+        social.forgetAccount();
         await transition.changeOwner("guest", false);
         downloaded.noteLibrary(null);
         sync.resetSyncState();

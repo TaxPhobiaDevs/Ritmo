@@ -10,6 +10,9 @@
 --   migrations/0006-user-data-delete.sql     — user_data delete policy (Drive move)
 --   migrations/0007-google-account-has-library.sql — pre-sign-in Google library check
 --   migrations/0008-rooms-v2.sql             — Rooms v2 (granular perms, avatars, customization, social topic)
+--   migrations/0009-rooms-hardening.sql      — Rooms hardening (row locks, away members, room lifetime)
+--   migrations/0010-username-domain.sql      — username accounts move to Ritmo's address
+--   migrations/0011-friends-and-chat.sql     — friends, 1-to-1 chat, shared playlists, Room invites
 
 -- One row per user. The UNIQUE constraint is what guarantees no two
 -- accounts can ever claim the same username (the app checks availability

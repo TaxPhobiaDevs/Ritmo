@@ -2,8 +2,8 @@
  * Rooms for Google Drive accounts. Rooms still run on Ritmo's server, so a Drive account signs in
  * there with its Google sign-in, in the background (Supabase signInWithIdToken): a Google account
  * that had a Ritmo account lands in that same account, anyone else gets one made quietly. No
- * password and no second sign-up. It only happens when Rooms (or the one-time move of an old
- * library) needs it. The session is sealed on disk like the others and tied to the Google account.
+ * password and no second sign-up. It only happens when Rooms, Friends (or the one-time move of an
+ * old library) need it. The session is sealed on disk like the others and tied to the Google account.
  */
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { getPlatformRuntime, hasPlatformRuntime } from "../runtime/types";
@@ -45,10 +45,10 @@ function signInProblem(err: unknown): string {
   const e = (err ?? {}) as { message?: unknown; name?: unknown };
   const msg = typeof e.message === "string" ? e.message : "";
   if (/unacceptable audience|provider .*(not enabled|disabled|could not be found)/i.test(msg)) {
-    return "Rooms aren't set up for this app's Google sign-in on Ritmo's server yet.";
+    return "Google sign-in isn't set up on Ritmo's server yet.";
   }
-  if (e.name === "AuthRetryableFetchError") return "Couldn't reach Ritmo's Rooms server. Check your connection and try again.";
-  return "Rooms couldn't sign in with your Google account right now. Please try again later.";
+  if (e.name === "AuthRetryableFetchError") return "Couldn't reach Ritmo's server. Check your connection and try again.";
+  return "Ritmo's server couldn't sign in with your Google account right now. Please try again later.";
 }
 
 let client: SupabaseClient | null = null;
@@ -68,17 +68,19 @@ export function onRoomsAuthSignedOut(cb: () => void): void {
 function supabase(): SupabaseClient {
   if (client) return client;
   const url = normalizeSupabaseUrl(SUPABASE_URL);
-  if (!url || !SUPABASE_ANON_KEY) throw new Error("Rooms aren't available in this build of Ritmo.");
+  if (!url || !SUPABASE_ANON_KEY) throw new Error("This build of Ritmo can't reach Ritmo's server.");
   client = createClient(url, SUPABASE_ANON_KEY, {
     auth: { autoRefreshToken: true, persistSession: false, detectSessionInUrl: false },
   });
   client.auth.onAuthStateChange((event, next) => {
     if (event === "INITIAL_SESSION" && !next) return;
     if (!next && event !== "SIGNED_OUT") return;
+    const had = session;
     session = next;
     if (next) {
       void save();
-    } else if (event === "SIGNED_OUT") {
+    } else if (had) {
+      // Not for a saved session that turns out to have run out: a new sign-in is already on its way.
       onSignedOut();
     }
   });

@@ -5,12 +5,16 @@ import type {
   ApplePlaylistInfo,
   AppleStatus,
   ArtistArtwork,
+  ChatMessage,
+  ConversationSummary,
   DiscordActivityPayload,
   DiscordJoinRequest,
   DiscordRpcStatus,
   DownloadProgress,
+  FriendPresence,
   ImportedPlaylist,
   ImportSong,
+  MessagePage,
   MoodPage,
   PodcastPage,
   PodcastShelf,
@@ -23,6 +27,14 @@ import type {
   RoomSettingsPatch,
   RoomView,
   SearchSuggestion,
+  SharedPlaylistData,
+  SocialAttachment,
+  SocialBootstrap,
+  SocialConnectionState,
+  SocialEvent,
+  SocialProfile,
+  SocialRelation,
+  SocialUserLookup,
   SpotifyPlaylistInfo,
   SpotifyStatus,
   Track,
@@ -272,6 +284,37 @@ export interface RitmoApi {
   onRoomState: (cb: (view: RoomView) => void) => () => void;
   onRoomEphemeral: (cb: (event: RoomEphemeralEvent) => void) => () => void;
   onRoomInvite: (cb: () => void) => () => void;
+
+  // Friends & chat
+  socialConnect: (create: boolean) => Promise<SocialConnectionState>;
+  socialWatchTyping: (conversationId: string | null) => Promise<void>;
+  socialSendTyping: () => Promise<void>;
+  socialBootstrap: () => Promise<SocialBootstrap>;
+  socialUpdateProfile: (patch: { handle?: string; showOnline?: boolean; shareListening?: boolean; allowRoomInvites?: boolean }) => Promise<SocialProfile>;
+  socialLookupUser: (query: string) => Promise<SocialUserLookup | null>;
+  socialSendFriendRequest: (userId: string) => Promise<{ relation: SocialRelation }>;
+  socialRespondFriendRequest: (userId: string, accept: boolean) => Promise<void>;
+  socialRemoveFriend: (userId: string) => Promise<void>;
+  socialBlockUser: (userId: string) => Promise<void>;
+  socialUnblockUser: (userId: string) => Promise<void>;
+  socialHeartbeat: (online: boolean, track: Track | null) => Promise<void>;
+  socialFriendsPresence: () => Promise<FriendPresence[]>;
+  socialOpenDm: (friendId: string) => Promise<ConversationSummary>;
+  socialListConversations: () => Promise<ConversationSummary[]>;
+  socialGetMessages: (conversationId: string, beforeId?: string | null) => Promise<MessagePage>;
+  socialSendMessage: (input: { id: string; conversationId: string; body?: string | null; attachment?: SocialAttachment | null; replyToId?: string | null }) => Promise<ChatMessage>;
+  socialEditMessage: (messageId: string, body: string) => Promise<ChatMessage>;
+  socialDeleteMessage: (messageId: string) => Promise<ChatMessage>;
+  socialToggleReaction: (messageId: string, emoji: string) => Promise<ChatMessage>;
+  socialMarkRead: (conversationId: string, messageId: string) => Promise<void>;
+  socialCreateSharedPlaylist: (name: string, tracks: Track[]) => Promise<Extract<SocialAttachment, { kind: "playlist_snapshot" }>>;
+  socialGetSharedPlaylist: (shareId: string) => Promise<SharedPlaylistData | null>;
+  socialInviteToRoom: (friendId: string) => Promise<ChatMessage>;
+  socialDeclineRoomInvite: (inviteId: string) => Promise<void>;
+  onSocialEvent: (cb: (event: SocialEvent) => void) => () => void;
+  /** A friend code or @handle from a ritmo://friend/ link, once. */
+  socialTakeFriendLink: () => Promise<string | null>;
+  onFriendLink: (cb: () => void) => () => void;
 
   // Discord Rich Presence (native Rust IPC)
   discordRpcUpdateConfig: (enabled: boolean) => Promise<DiscordRpcStatus>;

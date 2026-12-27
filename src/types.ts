@@ -473,3 +473,62 @@ export interface LyricsResult {
   /** true when the synced lines carry per-word timings */
   wordSynced?: boolean;
 }
+
+export interface SocialPerson { userId: string; displayName: string; handle: string | null; avatarUrl: string | null }
+export interface SocialProfile extends SocialPerson {
+  friendCode: string; suggestedHandle: string | null;
+  showOnline: boolean; shareListening: boolean; allowRoomInvites: boolean;
+}
+export interface FriendEntry extends SocialPerson { sinceMs: number }
+export interface FriendRequest extends SocialPerson { createdAtMs: number }
+export type SocialRelation = "none" | "friends" | "pending_in" | "pending_out" | "self";
+export interface SocialUserLookup extends SocialPerson { relation: SocialRelation }
+export interface FriendPresence {
+  userId: string; status: "offline" | "online" | "listening" | "in_room";
+  track: Track | null; roomCode: string | null; roomTitle: string | null; updatedAtMs: number;
+}
+export type SocialAttachment =
+  | { kind: "track"; track: Track }
+  | { kind: "album"; browseId: string; title: string; artist: string; year?: string; thumb: string }
+  | { kind: "artist"; browseId: string; name: string; thumb: string }
+  | { kind: "yt_playlist"; browseId: string; title: string; subtitle?: string; thumb: string }
+  | { kind: "playlist_snapshot"; shareId: string; name: string; trackCount: number; totalDurationSec: number; coverThumbs: string[] }
+  | { kind: "podcast"; browseId: string; title: string; author: string; thumb: string }
+  | { kind: "room_invite"; inviteId: string; code: string; title: string | null; hostName: string; track: Track | null; expiresAtMs: number }
+  | { kind: "replay_snapshot"; periodLabel: string; totalMs: number; plays: number;
+      topTrack: { title: string; artist: string; thumb: string } | null;
+      topArtist: { name: string; thumb: string } | null;
+      topAlbum: { name: string; artist: string; thumb: string } | null };
+export interface ChatMessage {
+  id: string; conversationId: string; senderId: string;
+  body: string | null; attachment: SocialAttachment | null;
+  replyTo: { id: string; senderId: string; preview: string } | null;
+  reactions: Record<string, string[]>;
+  createdAtMs: number; updatedAtMs: number; editedAtMs: number | null; deletedAtMs: number | null;
+  /** Renderer only: a message this device is still sending, or couldn't send. */
+  local?: "sending" | "failed";
+}
+export interface MessagePage { messages: ChatMessage[]; hasMore: boolean } // oldest first
+export interface ConversationHead {
+  id: string; lastMessageId: string | null; lastMessagePreview: string | null;
+  lastMessageAtMs: number | null; lastMessageSenderId: string | null;
+}
+export interface ConversationSummary extends ConversationHead {
+  kind: "dm"; peer: SocialPerson; canMessage: boolean; unreadCount: number; peerLastReadAtMs: number | null;
+}
+export interface RoomFriendInvite {
+  inviteId: string; inviter: SocialPerson; roomCode: string; roomTitle: string | null; locked: boolean; expiresAtMs: number;
+}
+export interface SharedPlaylistData { shareId: string; name: string; tracks: Track[]; coverThumbs: string[]; trackCount: number; totalDurationSec: number }
+export interface SocialBootstrap {
+  profile: SocialProfile; friends: FriendEntry[]; incoming: FriendRequest[]; outgoing: FriendRequest[];
+  blocked: SocialPerson[]; roomInvites: RoomFriendInvite[];
+}
+export type SocialConnectionState = "offline" | "connecting" | "connected" | "reconnecting";
+export type SocialEvent =
+  | { kind: "connection"; state: SocialConnectionState }
+  | { kind: "message"; change: "new" | "edit" | "delete" | "reaction"; message: ChatMessage; conversation: ConversationHead }
+  | { kind: "read"; conversationId: string; userId: string; lastReadAtMs: number; lastReadMessageId: string }
+  | { kind: "room_invite"; invite: RoomFriendInvite }
+  | { kind: "state_changed" }
+  | { kind: "typing"; conversationId: string; userId: string };

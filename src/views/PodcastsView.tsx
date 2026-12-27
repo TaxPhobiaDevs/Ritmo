@@ -3,9 +3,9 @@ import { Mic } from "lucide-react";
 import { Artwork, ErrorState, PageHeader, PlayOverlay, ShelfScroller, ShelfSkeleton } from "../components/primitives";
 import { FitText } from "../components/FitText";
 import { requireBridge } from "../lib/bridge";
-import { trackMenuItems } from "../lib/trackActions";
+import { browseMenuItems, trackMenuItems } from "../lib/trackActions";
 import { usePlayer } from "../stores/player";
-import { tintHoverHandlers, useUI } from "../stores/ui";
+import { tintHoverHandlers, useUI, type MenuItem } from "../stores/ui";
 import type { PodcastEpisode, PodcastShelf } from "../types";
 
 /**
@@ -37,12 +37,14 @@ function PodcastCard({
   subtitle,
   open,
   episode,
+  menu,
 }: {
   thumb: string;
   title: string;
   subtitle: string;
   open: () => void;
   episode?: PodcastEpisode;
+  menu: () => MenuItem[];
 }) {
   return (
     <div
@@ -56,9 +58,8 @@ function PodcastCard({
         }
       }}
       onContextMenu={(e) => {
-        if (!episode) return;
         e.preventDefault();
-        useUI.getState().openContextMenu(e.clientX, e.clientY, trackMenuItems(episode));
+        useUI.getState().openContextMenu(e.clientX, e.clientY, menu());
       }}
       {...tintHoverHandlers(thumb)}
       className="fit-host group w-[184px] shrink-0 text-left cursor-pointer select-none active:scale-[0.98] rounded-xl p-2 transition-colors duration-200 hover:bg-ink-hi/[0.08]"
@@ -124,6 +125,7 @@ export function PodcastsView() {
                     title={show.title}
                     subtitle={show.author || "Podcast"}
                     open={() => navigate({ name: "podcast", param: show.id })}
+                    menu={() => browseMenuItems({ browseId: show.id, title: show.title, subtitle: show.author, thumb: show.thumb, type: "podcast" })}
                   />
                 ))}
                 {shelf.episodes.map((ep, j) => (
@@ -135,6 +137,7 @@ export function PodcastsView() {
                     subtitle={ep.artist}
                     open={() => playQueue([ep], 0)}
                     episode={ep}
+                    menu={() => trackMenuItems(ep)}
                   />
                 ))}
               </ShelfScroller>

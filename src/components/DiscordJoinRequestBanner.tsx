@@ -1,6 +1,6 @@
 /**
  * Global floating overlay for incoming Discord `ACTIVITY_JOIN_REQUEST` cards.
- * Mounted in App.tsx in the top-right notification stack (z-banner, top-[72px])
+ * Mounted in App.tsx inside NoticeStack
  * so it never overlaps RoomView's Leave button or PlayerBar, uses opaque .surface-sheet
  * + SoftShadow (Balanced Native Glass), and supports cycling/dismissing queued +N requests.
  */
@@ -77,7 +77,7 @@ export function DiscordJoinRequestBanner() {
       role="status"
       aria-live="polite"
       style={{ borderRadius: "16px" }}
-      className="fixed right-5 top-[72px] z-banner isolate w-[336px] surface-sheet p-3.5 animate-fade-in space-y-2.5"
+      className="relative isolate w-[336px] surface-sheet p-3.5 animate-fade-in space-y-2.5"
     >
       <SoftShadow shadows={POPOVER_SHADOW} radius={16} />
 

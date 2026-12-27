@@ -234,3 +234,37 @@ test("0008 v2 RPC wrappers, resync return, isolated room-social channel (self: f
     assert.equal(chatEvt.text, "nice track!");
   } finally { await h.cleanup(); }
 });
+
+test("signing out while Rooms is still signing in: the old account doesn't come back", async () => {
+  const h = await load();
+  let arrive;
+  h.rooms.bindRoomsAccount(() => new Promise((resolve) => (arrive = resolve)));
+  const joining = h.rooms.joinRoom("ABC234");
+  await new Promise((r) => setImmediate(r));
+  h.rooms.forgetAccount();
+  arrive({ client: h.server.client, userId: ME });
+  const outcome = await joining.then(() => "entered", (err) => err.message);
+  const { me } = h.rooms.roomView();
+  await h.cleanup();
+  assert.match(outcome, /account changed/i);
+  assert.equal(me, null);
+});
+
+test("signing out while a room is being entered: its answer doesn't open it under the next account", async () => {
+  const h = await load();
+  let answer;
+  const rpc = h.server.client.rpc;
+  h.server.client.rpc = async (fn, args) => {
+    const res = await rpc(fn, args);
+    if (fn === "room_join") await new Promise((resolve) => (answer = resolve));
+    return res;
+  };
+  const joining = h.rooms.joinRoom("ABC234");
+  while (!answer) await new Promise((r) => setImmediate(r));
+  await h.rooms.leaveRoom();
+  h.rooms.forgetAccount();
+  answer();
+  const outcome = await joining.then(() => "entered", (err) => err.message);
+  await h.cleanup();
+  assert.match(outcome, /account changed/i);
+});

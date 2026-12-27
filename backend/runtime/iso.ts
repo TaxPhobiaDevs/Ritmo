@@ -313,3 +313,20 @@ export function runtimeFetch(input: RequestInfo | URL, init?: RequestInit): Prom
   }
   return globalThis.fetch(input, init);
 }
+
+/** Rejects with "<label> timed out" when `promise` takes longer than `ms`. */
+export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}

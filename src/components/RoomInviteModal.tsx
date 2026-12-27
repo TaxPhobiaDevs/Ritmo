@@ -6,9 +6,60 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Link2, Lock } from "lucide-react";
 import { inviteLink } from "../lib/roomSync";
 import { qrSvgPath } from "../lib/qrSvg";
+import { inviteFriend, watchPresence } from "../lib/social";
+import { useRoom } from "../stores/room";
+import { useSocial } from "../stores/social";
+import { SocialAvatar } from "./social/FriendsPanel";
 import { useUI } from "../stores/ui";
 import { Btn, Modal } from "./primitives";
 import { Tooltip } from "./Tooltip";
+
+/** Mounted only while the window is open, so presence is watched only then. */
+function InviteFriends({ disabled }: { disabled: boolean }) {
+  const friends = useSocial((s) => s.friends);
+  const presence = useSocial((s) => s.presence);
+  const members = useRoom((s) => s.view.state?.members);
+  const [asked, setAsked] = useState<Record<string, "sending" | "sent">>({});
+  useEffect(() => watchPresence(), []);
+
+  const online = (id: string): number => Number((presence[id]?.status ?? "offline") !== "offline");
+  const here = new Set(members?.map((m) => m.userId));
+  const list = friends.filter((f) => !here.has(f.userId)).sort((a, b) => online(b.userId) - online(a.userId));
+  if (!list.length) return null;
+
+  const invite = async (id: string): Promise<void> => {
+    setAsked((a) => ({ ...a, [id]: "sending" }));
+    const ok = await inviteFriend(id);
+    setAsked(({ [id]: _, ...a }) => (ok ? { ...a, [id]: "sent" } : a));
+  };
+
+  return (
+    <ul aria-label="Invite friends" className="max-h-[28vh] overflow-y-auto space-y-0.5">
+      {list.map((f) => {
+        const sent = asked[f.userId] === "sent";
+        return (
+          <li key={f.userId} className="flex items-center gap-3 min-h-[48px] px-1">
+            <SocialAvatar person={f} />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13.5px] font-semibold text-ink-hi truncate">{f.displayName}</span>
+              <span className="block text-[11.5px] text-ink-faint">{online(f.userId) ? "Online" : "Offline"}</span>
+            </span>
+            <Btn
+              variant="glass"
+              size="sm"
+              className="min-h-[44px] md:min-h-0"
+              aria-label={`${sent ? "Invited" : "Invite"} ${f.displayName}`}
+              disabled={disabled || !!asked[f.userId]}
+              onClick={() => void invite(f.userId)}
+            >
+              {sent ? "Invited" : "Invite"}
+            </Btn>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 export function RoomInviteModal({
   open,
@@ -36,6 +87,7 @@ export function RoomInviteModal({
     };
   }, [open]);
 
+  const host = useRoom((s) => s.view.me !== null && s.view.me === s.view.state?.hostId);
   const link = inviteLink(code);
   const qr = useMemo(() => (open ? qrSvgPath(link, 2) : null), [open, link]);
 
@@ -65,14 +117,18 @@ export function RoomInviteModal({
       className="w-[min(360px,calc(100vw-48px))]"
     >
       {qr && (
-        <div className="space-y-4">
+        <div className="max-h-full overflow-y-auto space-y-4">
           {locked && (
             <div className="flex items-center gap-2 rounded-xl bg-ink-hi/[0.05] border border-[var(--border-default)] px-3 py-2 text-[12px] text-ink-dim">
               <span aria-hidden className="w-1.5 h-1.5 rounded-full bg-status-warn shrink-0" />
               <Lock className="w-3.5 h-3.5 text-status-warn shrink-0" />
-              <span>Room is locked — unlock it in settings to let new listeners join.</span>
+              <span>
+                The room is locked. {host ? "Friends you invite here can still get in." : "Only the host can invite people."}
+              </span>
             </div>
           )}
+
+          <InviteFriends disabled={!!locked && !host} />
 
           <div className="flex flex-col items-center rounded-2xl bg-ink-hi/[0.035] border border-[var(--border-subtle)] p-4">
             <div className="p-2.5 rounded-xl bg-white shadow-sm">

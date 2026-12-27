@@ -665,13 +665,18 @@ async function takeInvite(): Promise<void> {
     useUI.setState({ rightPanel: "room" });
     return;
   }
+  askToJoin(code, () => void joinRoom(code));
+}
+
+/** Asks first: joining sets aside what is playing, or leaves the room you're in. */
+export function askToJoin(code: string, onConfirm: () => void): void {
   useUI.getState().openDialog({
     title: `Join room ${code}?`,
     body: inRoom()
       ? "You'll leave the room you're in. What you were playing before stays aside until you leave this one."
       : "Everyone in a room hears the same song at the same moment. What you're playing is set aside and comes back when you leave.",
     confirmLabel: "Join",
-    onConfirm: () => void joinRoom(code),
+    onConfirm,
   });
 }
 

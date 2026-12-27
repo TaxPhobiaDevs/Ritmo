@@ -156,7 +156,8 @@ test("Phase 5 & 6 invariants: unified Rooms primitives, shared room clock, zero 
   assert.match(discordModal, /<Modal\b/, "DiscordJoinModal must use unified Modal");
 
   const discordBanner = readFileSync(new URL("../src/components/DiscordJoinRequestBanner.tsx", import.meta.url), "utf8");
-  assert.match(discordBanner, /z-banner/, "DiscordJoinRequestBanner must use z-banner token");
+  const notices = readFileSync(new URL("../src/components/NoticeStack.tsx", import.meta.url), "utf8");
+  assert.match(notices, /z-banner/, "NoticeStack must use z-banner token");
   assert.match(discordBanner, /surface-sheet/, "DiscordJoinRequestBanner must use opaque surface-sheet");
 
   const indexCss = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
