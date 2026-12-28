@@ -65,11 +65,12 @@ export async function join(code: string): Promise<void> {
   else await go();
 }
 
-function friendMenu(friend: SocialPerson, x: number, y: number): void {
+export function friendMenu(friend: SocialPerson, x: number, y: number, roomCode?: string | null): void {
   const ask = (title: string, body: string, confirmLabel: string, run: () => Promise<unknown>, fallback: string): void =>
     useUI.getState().openDialog({ title, body, confirmLabel, danger: true, onConfirm: () => void friendAction(run, fallback) });
   useUI.getState().openContextMenu(x, y, [
     { label: "Message", action: () => void openChat(friend.userId) },
+    ...(roomCode ? [{ label: "Join", action: () => void join(roomCode) }] : []),
     {
       label: "Remove friend",
       danger: true,
@@ -116,7 +117,7 @@ function Friend({ friend }: { friend: SocialPerson }) {
       className="flex items-center gap-1 rounded-xl hover:bg-ink-hi/[0.05]"
       onContextMenu={(e) => {
         e.preventDefault();
-        friendMenu(friend, e.clientX, e.clientY);
+        friendMenu(friend, e.clientX, e.clientY, code);
       }}
     >
       <button
@@ -142,7 +143,7 @@ function Friend({ friend }: { friend: SocialPerson }) {
         className="min-w-[44px] min-h-[44px] grid place-items-center"
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
-          friendMenu(friend, r.left, r.bottom);
+          friendMenu(friend, r.left, r.bottom, code);
         }}
       />
     </li>

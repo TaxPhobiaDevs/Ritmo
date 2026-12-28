@@ -4,7 +4,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, MessageCircle, UserPlus, Users } from "lucide-react";
-import { ensureSocial, watchPresence } from "../lib/social";
+import { ensureSocial, showChat, watchPresence } from "../lib/social";
 import { useSession } from "../lib/session";
 import { useViewport } from "../lib/viewport";
 import { useSocial } from "../stores/social";
@@ -43,7 +43,7 @@ export function SocialRoomSwitch() {
 }
 
 /** A time today, a date before that. */
-function chatTime(ms: number): string {
+export function chatTime(ms: number): string {
   const d = new Date(ms);
   return d.toDateString() === new Date().toDateString()
     ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
@@ -57,12 +57,8 @@ function ChatRow({ chat, open }: { chat: ConversationSummary; open: boolean }) {
       <button
         type="button"
         aria-current={open ? "page" : undefined}
-        onClick={() => {
-          const ui = useUI.getState();
-          // Side by side, picking another chat is not a step of history.
-          (ui.view.param ? ui.replaceView : ui.navigate)({ name: "social", param: chat.id });
-        }}
-        className={`w-full flex items-center gap-3 min-h-[60px] px-2 rounded-xl text-left focus-visible:ring-2 focus-visible:ring-ink-hi/60 ${
+        onClick={() => showChat(chat.id)}
+        className={`w-full flex items-center gap-3 min-h-[60px] px-2 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-hi/60 ${
           open ? "bg-ink-hi/[0.09]" : "hover:bg-ink-hi/[0.05]"
         }`}
       >
@@ -89,7 +85,7 @@ function ChatRow({ chat, open }: { chat: ConversationSummary; open: boolean }) {
   );
 }
 
-function ChatList({ query, openId }: { query: string; openId?: string }) {
+export function ChatList({ query = "", openId }: { query?: string; openId?: string }) {
   const conversations = useSocial((s) => s.conversations);
   const needle = query.trim().toLowerCase();
   const shown = needle

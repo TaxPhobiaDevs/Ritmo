@@ -91,8 +91,10 @@ export function ResizablePanels({
   // transition has to arrive in the same commit as the new width, so it's set while
   // rendering. The render that brings the saved fold at launch doesn't glide.
   const settled = useRef(false);
-  const [snap, setSnap] = useState({ rail: widths.rail, on: false });
-  if (snap.rail !== widths.rail) setSnap({ rail: widths.rail, on: settled.current });
+  const [snap, setSnap] = useState({ rail: widths.rail, dock: dockVisible, on: false });
+  if (snap.rail !== widths.rail || snap.dock !== dockVisible) {
+    setSnap({ rail: widths.rail, dock: dockVisible, on: settled.current });
+  }
   useEffect(() => {
     if (!snap.on) return;
     const timer = window.setTimeout(() => setSnap((s) => ({ ...s, on: false })), SNAP_MS);
@@ -119,7 +121,9 @@ export function ResizablePanels({
   };
 
   const disabled = !hydrated || containerWidth === 0;
-  const dockCols = dockVisible ? ` ${PANEL_DIVIDER_WIDTH}px ${FRIENDS_DOCK_WIDTH}px` : "";
+  // Keep the dock's two tracks present at 0px when collapsed so CSS can interpolate
+  // grid-template-columns smoothly during .panels-snap without remounting the centre page.
+  const dockCols = dockVisible ? ` ${PANEL_DIVIDER_WIDTH}px ${FRIENDS_DOCK_WIDTH}px` : " 0px 0px";
   const gridTemplateColumns = hideNowPlaying
     ? `${widths.library}px ${PANEL_DIVIDER_WIDTH}px minmax(0, 1fr)${dockCols}`
     : `${widths.library}px ${PANEL_DIVIDER_WIDTH}px minmax(0, 1fr) ${PANEL_DIVIDER_WIDTH}px ${widths.nowPlaying}px${dockCols}`;
@@ -165,12 +169,10 @@ export function ResizablePanels({
           {nowPlaying}
         </>
       )}
-      {dockVisible && (
-        <>
-          <div aria-hidden className="min-w-0" />
-          {friendsDock}
-        </>
-      )}
+      <div aria-hidden className="min-w-0" />
+      <div className="min-w-0 min-h-0 h-full overflow-hidden flex flex-col" aria-hidden={!dockVisible || undefined}>
+        {friendsDock}
+      </div>
     </div>
   );
 }

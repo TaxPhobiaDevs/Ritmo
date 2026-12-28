@@ -903,10 +903,10 @@ function LibraryPill({
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-2 px-4 pt-3.5 pb-2">
+          <div className="flex items-center gap-2 px-5 pt-4 pb-2">
             <button
               onClick={() => navigate({ name: "library" })}
-              className="flex items-center gap-2 text-[13.5px] font-bold tracking-[-0.01em] text-ink-hi/80 hover:text-ink-hi transition-colors"
+              className="flex items-center gap-2 text-[14px] font-semibold text-ink-hi/75 hover:text-ink-hi transition-colors"
             >
               <Library className="w-4 h-4" />
               Your Library
@@ -930,7 +930,7 @@ function LibraryPill({
             </div>
           </div>
 
-          <div className="px-2 pb-2 mb-1 border-b border-[var(--border-subtle)] space-y-0.5">
+          <div className="px-2 pb-2 mb-1 border-b border-[var(--border-subtle)]">
             {!hasFriendsDock && (
               <button
                 type="button"
@@ -957,16 +957,16 @@ function LibraryPill({
                 type="button"
                 aria-current={roomOpen ? "page" : undefined}
                 onClick={() => navigate({ name: "room" })}
-                className={`w-full flex items-center gap-3 px-2.5 ${hasFriendsDock ? "py-1.5" : "py-2"} rounded-xl text-left transition-colors ${
+                className={`w-full flex items-center gap-3 p-2 rounded-lg text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
                   roomOpen ? "bg-ink-hi/[0.09] text-ink-hi" : "text-ink-hi/85 hover:bg-ink-hi/[0.05] hover:text-ink-hi"
                 }`}
               >
-                <span className={`${hasFriendsDock ? "w-8 h-8" : "w-9 h-9"} rounded-lg grid place-items-center shrink-0 bg-ink-hi/[0.06] text-ink-hi/80`}>
-                  <Users className="w-4 h-4" />
+                <span className="w-12 h-12 rounded-md grid place-items-center shrink-0 bg-ink-hi/[0.06] art-hairline text-ink-hi/80">
+                  <Users className="w-5 h-5" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[13.5px] font-semibold leading-tight truncate">Rooms</span>
-                  <span className="block text-[11.5px] text-ink-faint leading-tight truncate mt-0.5">
+                  <span className="block text-[14px] font-semibold leading-tight truncate text-ink-hi">Rooms</span>
+                  <span className="block text-[12.5px] text-ink-hi/55 leading-tight truncate mt-0.5">
                     {roomState
                       ? roomSittingOut
                         ? `Sitting out · ${roomState.title || roomState.code}`

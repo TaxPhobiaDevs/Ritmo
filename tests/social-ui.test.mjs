@@ -837,3 +837,165 @@ test("the friends dock never signs in to the server on its own, open or closed",
     }
   }
 });
+
+test("friends dock states open and closed: guest, never-used (Get started calls socialConnect(true)), loading, error, reconnecting, empty", async () => {
+  // Guest (open + closed)
+  for (const dock of [FriendsDockRail, FriendsDockExpanded]) {
+    const h = await mount(React.createElement(dock), { mode: "guest", social: { ...initialSocial, ready: false, connection: "offline", profile: null } });
+    try {
+      if (dock === FriendsDockExpanded) assert.ok(h.button("Sign in with Google"));
+      else assert.ok(h.button("Sign in to see friends"));
+    } finally { await h.close(); }
+  }
+
+  // Never used: Get started calls socialConnect(true) and goes busy while connecting
+  let resolveConnect;
+  const neverUsed = await mount(React.createElement(FriendsDockExpanded), {
+    social: { ...initialSocial, ready: false, connection: "offline", error: null, profile: null },
+    replies: {
+      socialConnect: () => new Promise((r) => { resolveConnect = r; }),
+      socialBootstrap: { profile, friends: [], incoming: [], outgoing: [], blocked: [], roomInvites: [] },
+      socialListConversations: [],
+    },
+  });
+  try {
+    const btn = neverUsed.button("Get started");
+    assert.ok(btn);
+    assert.equal(calls.filter(([n]) => n === "socialConnect").length, 0);
+    await neverUsed.press(btn);
+    assert.deepEqual(calls.find(([n]) => n === "socialConnect"), ["socialConnect", true]);
+    assert.equal(neverUsed.button("Connecting…")?.disabled, true);
+    await neverUsed.run(() => resolveConnect("connected"));
+  } finally { await neverUsed.close(); }
+
+  const railNew = await mount(React.createElement(FriendsDockRail), {
+    social: { ...initialSocial, ready: false, connection: "offline", error: null, profile: null },
+  });
+  try {
+    assert.ok(railNew.button("Get started with Friends"));
+  } finally { await railNew.close(); }
+
+  // Loading (open + closed)
+  for (const dock of [FriendsDockRail, FriendsDockExpanded]) {
+    const h = await mount(React.createElement(dock), { social: { ...initialSocial, ready: false, connection: "connecting", error: null, profile: null } });
+    try {
+      assert.ok(h.$$('[aria-busy="true"]').length > 0, `${dock.name} loading`);
+    } finally { await h.close(); }
+  }
+
+  // Error with Try again (open + closed)
+  const errOpen = await mount(React.createElement(FriendsDockExpanded), {
+    social: { ...initialSocial, ready: false, connection: "offline", error: "Offline", profile: null },
+  });
+  try {
+    assert.ok(errOpen.text().includes("Couldn't reach your friends"));
+    await errOpen.press(errOpen.button("Try again"));
+    assert.deepEqual(calls.find(([n]) => n === "socialConnect"), ["socialConnect", true]);
+  } finally { await errOpen.close(); }
+
+  const errClosed = await mount(React.createElement(FriendsDockRail), {
+    social: { ...initialSocial, ready: false, connection: "offline", error: "Offline", profile: null },
+  });
+  try {
+    assert.ok(errClosed.button("Couldn't reach your friends"));
+  } finally { await errClosed.close(); }
+
+  // Reconnecting bar (open + closed)
+  for (const dock of [FriendsDockRail, FriendsDockExpanded]) {
+    const h = await mount(React.createElement(dock), { social: { connection: "reconnecting" } });
+    try {
+      assert.ok(h.$$('[role="status"]').some((el) => el.textContent.includes("Reconnecting")), `${dock.name} reconnecting`);
+    } finally { await h.close(); }
+  }
+
+  // Empty (no friends yet, open + closed)
+  const emptyOpen = await mount(React.createElement(FriendsDockExpanded), { social: { friends: [], incoming: [] } });
+  try {
+    assert.ok(emptyOpen.text().includes("No friends yet"));
+    assert.ok(emptyOpen.button("Add friend"));
+  } finally { await emptyOpen.close(); }
+
+  const emptyClosed = await mount(React.createElement(FriendsDockRail), { social: { friends: [], incoming: [] } });
+  try {
+    assert.ok(emptyClosed.button("No friends yet"));
+  } finally { await emptyClosed.close(); }
+});
+
+test("friends dock shows Join only when the room has a code and has no nested interactive elements", async () => {
+  const friends = [{ ...SAM, sinceMs: 1 }];
+  const inRoom = (roomCode) => ({ sam: { userId: "sam", status: "in_room", track, roomCode, roomTitle: "Late night", updatedAtMs: 1 } });
+  const h = await mount(React.createElement(FriendsDockExpanded), {
+    social: { friends, incoming: [{ ...SAM, userId: "nina", displayName: "Nina", createdAtMs: 1 }], presence: inRoom(null), conversations: [chat({ unreadCount: 2, lastMessagePreview: "hey" })] },
+  });
+  try {
+    assert.ok(!h.button("Join"), "no Join without roomCode");
+    await h.run(() => useSocial.setState({ presence: inRoom("ABC123") }));
+    assert.ok(h.button("Join"), "Join shown with roomCode");
+    assert.deepEqual(h.$$("button button, button [role=button], [role=button] button"), [], "no nested interactive elements in expanded dock");
+  } finally { await h.close(); }
+
+  const rail = await mount(React.createElement(FriendsDockRail), {
+    social: { friends, presence: inRoom("ABC123"), conversations: [chat({ unreadCount: 1, lastMessagePreview: "hey" })] },
+  });
+  try {
+    assert.deepEqual(rail.$$("button button, button [role=button], [role=button] button"), [], "no nested interactive elements in dock rail");
+  } finally { await rail.close(); }
+});
+
+test("Remove friend and Block work from the dock menu (row button and rail context menu)", async () => {
+  const friends = [{ ...SAM, sinceMs: 1 }];
+  const presence = { sam: { userId: "sam", status: "in_room", track: null, roomCode: "ABC123", roomTitle: "Late night", updatedAtMs: 1 } };
+
+  // Via "..." button in expanded dock: Remove friend
+  const h = await mount(React.createElement(FriendsDockExpanded), { social: { friends, presence } });
+  try {
+    await h.press(h.button("More for Sam"));
+    const menu = useUI.getState().contextMenu;
+    assert.ok(menu);
+    assert.ok(menu.items.some((i) => i.label === "Join"), "Join in menu when room has code");
+    const remove = menu.items.find((i) => i.label === "Remove friend");
+    assert.ok(remove);
+    await h.run(() => remove.action());
+    assert.equal(useUI.getState().dialog?.title, "Remove friend");
+    await h.run(() => useUI.getState().dialog.onConfirm(""));
+    assert.deepEqual(calls.find(([n]) => n === "socialRemoveFriend"), ["socialRemoveFriend", "sam"]);
+  } finally {
+    useUI.setState({ contextMenu: null, dialog: null });
+    await h.close();
+  }
+
+  // Via right-click on slim dock avatar: Block
+  const rail = await mount(React.createElement(FriendsDockRail), { social: { friends, presence } });
+  try {
+    const avatarBtn = rail.$$('[data-dock-friend="sam"]')[0];
+    assert.ok(avatarBtn);
+    await rail.run(() => avatarBtn.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })));
+    const menu = useUI.getState().contextMenu;
+    assert.ok(menu);
+    const block = menu.items.find((i) => i.label === "Block");
+    assert.ok(block);
+    await rail.run(() => block.action());
+    assert.equal(useUI.getState().dialog?.title, "Block");
+    await rail.run(() => useUI.getState().dialog.onConfirm(""));
+    assert.deepEqual(calls.find(([n]) => n === "socialBlockUser"), ["socialBlockUser", "sam"]);
+  } finally {
+    useUI.setState({ contextMenu: null, dialog: null });
+    await rail.close();
+  }
+});
+
+test("Open in Social navigates to the Social page directly from dock header and inline chat", async () => {
+  const h = await mount(React.createElement(FriendsDockExpanded), { social: threadOf() });
+  try {
+    await h.run(() => useUI.setState({ view: { name: "home" }, dockChatId: null }));
+    await h.press(h.button("Open Friends page"));
+    assert.deepEqual(useUI.getState().view, { name: "social" });
+
+    await h.run(() => useUI.setState({ view: { name: "home" }, dockChatId: "c1" }));
+    await h.press(h.button("Open in Social"));
+    assert.deepEqual(useUI.getState().view, { name: "social", param: "c1" });
+  } finally {
+    useUI.setState({ dockChatId: null });
+    await h.close();
+  }
+});

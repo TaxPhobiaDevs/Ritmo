@@ -592,7 +592,7 @@ function DetailsBody() {
 }
 
 /** The song the panel offers before anything has played: the same for everyone, every time (the user's pick). */
-const START_SONG: Track = {
+export const START_SONG: Track = {
   id: "Kr4EQDVETuA",
   title: "Billie Jean",
   artist: "Michael Jackson",
