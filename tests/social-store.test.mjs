@@ -13,7 +13,7 @@ const code = build({
   stdin: {
     contents: `export * from "./src/lib/social"; export * from "./src/stores/social";
       export { usePlayer } from "./src/stores/player"; export { useRoom } from "./src/stores/room";
-      export { useUI } from "./src/stores/ui"; export { useSession } from "./src/lib/session";
+      export { useUI, friendsShown } from "./src/stores/ui"; export { usePanelLayout } from "./src/stores/panelLayout"; export { useSession } from "./src/lib/session";
       export { visibleActivity } from "./src/lib/visualActivity";`,
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
     sourcefile: "social-store-entry.ts",
@@ -755,5 +755,106 @@ test("another account finds no chat of the last one in history, and no dialog or
   await h.become({ mode: "account", userId: "acct-b" });
   assert.deepEqual([...ui().navPast, ...ui().navFuture].filter((e) => e.view.name === "social" && e.view.param), []);
   assert.deepEqual([ui().dialog, ui().contextMenu], [null, null]);
+  h.stop();
+});
+
+/** The width openChat goes by; the window's own is unset here, which reads as a desktop's. */
+const windowWidth = (width) => { globalThis.innerWidth = width; globalThis.innerHeight = 900; };
+test.afterEach(() => { delete globalThis.innerWidth; delete globalThis.innerHeight; });
+
+test("a chat opens in the friends panel on a wide window, on the page elsewhere or when Social is there", async () => {
+  const h = await setup();
+  await h.connected();
+  const ui = () => h.m.useUI.getState();
+  windowWidth(1280);
+  await h.m.openChat(SAM);
+  assert.deepEqual([ui().view, ui().dockChatId, h.m.friendsShown()], [{ name: "home" }, CHAT, true]);
+  assert.equal(ui().navPast.length, 0, "the page stays where it was");
+  // With Social on screen the chat is the page's, and only one is open.
+  ui().navigate({ name: "social" });
+  assert.equal(ui().dockChatId, null);
+  await h.m.openChat(SAM);
+  assert.deepEqual([ui().view, ui().dockChatId], [{ name: "social", param: CHAT }, null]);
+  ui().navigate({ name: "home" });
+  windowWidth(800);
+  await h.m.openChat(SAM);
+  assert.deepEqual([ui().view, ui().dockChatId], [{ name: "social", param: CHAT }, null]);
+  h.stop();
+});
+
+test("a first message opens in the friends panel too", async () => {
+  const h = await setup();
+  await h.connected();
+  windowWidth(1280);
+  h.answers.socialOpenDm = { ...chat(null), id: CHAT2, peer: person(KIM, "Kim") };
+  await h.m.openChat(KIM);
+  assert.deepEqual([h.m.useUI.getState().view.name, h.m.activeConversationId()], ["home", CHAT2]);
+  h.stop();
+});
+
+test("a chat in the friends panel is an open chat: read, typing, and kept when everything is read again", async () => {
+  const h = await setup();
+  h.answers.socialListConversations = [chat(msg(1), { unreadCount: 1 })];
+  await h.connected();
+  windowWidth(1280);
+  await h.m.openChat(SAM);
+  assert.equal(h.m.activeConversationId(), CHAT);
+  assert.deepEqual(h.last("socialWatchTyping"), [CHAT]);
+  await h.m.loadThread(CHAT);
+  h.m.setThreadAtEnd(CHAT, true);
+  await settle();
+  assert.deepEqual(h.last("socialMarkRead"), [CHAT, msg(1).id]);
+  assert.equal(h.s().conversations[0].unreadCount, 0);
+  const pages = h.count("socialGetMessages");
+  await h.m.resyncSocial();
+  await settle();
+  assert.deepEqual(h.rows().map((m) => m.body), ["text 1"]);
+  assert.equal(h.count("socialGetMessages"), pages + 1, "its newest page is read again");
+
+  // Behind the queue nobody reads it; closing the queue brings it back.
+  h.m.useUI.getState().toggleQueue();
+  assert.equal(h.m.activeConversationId(), null);
+  assert.deepEqual(h.last("socialWatchTyping"), [null]);
+  await h.emit(event("new", msg(2)));
+  assert.equal(h.s().conversations[0].unreadCount, 1);
+  h.m.useUI.getState().toggleQueue();
+  assert.equal(h.m.activeConversationId(), CHAT);
+  assert.deepEqual(h.last("socialWatchTyping"), [CHAT]);
+  h.m.useUI.getState().closeFriends();
+  assert.deepEqual([h.m.activeConversationId(), h.m.friendsShown()], [null, false]);
+  assert.deepEqual(h.last("socialWatchTyping"), [null]);
+  h.stop();
+});
+
+test("another account doesn't find the last one's chat in the friends panel", async () => {
+  const h = await setup();
+  await h.connected();
+  windowWidth(1280);
+  await h.m.openChat(SAM);
+  await h.become({ mode: "account", userId: "acct-b" });
+  assert.equal(h.m.useUI.getState().dockChatId, null);
+  h.stop();
+});
+
+test("the friends panel gives way to the queue and to a Room, and comes back as it was left", async () => {
+  const h = await setup();
+  const ui = () => h.m.useUI.getState();
+  const kept = () => h.m.usePanelLayout.getState().friendsOpen;
+  ui().openFriends();
+  assert.deepEqual([h.m.friendsShown(), kept()], [true, true]);
+  ui().toggleQueue();
+  assert.deepEqual([h.m.friendsShown(), kept()], [false, true]);
+  ui().openFriends();
+  assert.deepEqual([h.m.friendsShown(), ui().rightPanel], [true, "details"], "asked for over the queue, it takes its place");
+  ui().navigate({ name: "room" });
+  assert.deepEqual([h.m.friendsShown(), kept()], [false, true], "the Room gets the space");
+  ui().openFriends();
+  assert.equal(h.m.friendsShown(), true);
+  ui().closeFriends();
+  assert.deepEqual([h.m.friendsShown(), ui().rightRailHiddenInRoom, kept()], [false, true, true], "closed for the Room only");
+  ui().navigate({ name: "home" });
+  assert.equal(h.m.friendsShown(), true);
+  ui().closeFriends();
+  assert.deepEqual([h.m.friendsShown(), kept()], [false, false]);
   h.stop();
 });

@@ -37,6 +37,7 @@ const { outputFiles } = await build({
     contents: [
       `export { SocialView, SocialRoomSwitch } from "./src/views/SocialView";`,
       `export { AddFriendModal } from "./src/components/social/AddFriendModal";`,
+      `export { FriendsDockRail, FriendsDockExpanded } from "./src/components/social/FriendsDock";`,
       `export { BottomTabBar } from "./src/components/mobile/BottomTabBar";`,
       `export { useUI } from "./src/stores/ui";`,
       `export { useSocial, initialSocial } from "./src/stores/social";`,
@@ -65,7 +66,7 @@ const { outputFiles } = await build({
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, useRoom, openChat, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft, NoticeStack, SocialInviteBanner, InRoomFriendAction, DiscordJoinRequestBanner, RoomInviteModal, useDiscord } = module.exports;
+const { FriendsDockRail, FriendsDockExpanded, SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, useRoom, openChat, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft, NoticeStack, SocialInviteBanner, InRoomFriendAction, DiscordJoinRequestBanner, RoomInviteModal, useDiscord } = module.exports;
 
 const SAM = { userId: "sam", displayName: "Sam", handle: "sam", avatarUrl: null };
 const profile = { userId: "me", displayName: "Me", handle: null, avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: null, showOnline: true, shareListening: true, allowRoomInvites: true };
@@ -818,4 +819,16 @@ test("Invite to Room waits for its own answer", async () => {
 test("Send to friend and Add friend have the same width", () => {
   const width = (file) => readFileSync(new URL(`../src/components/social/${file}.tsx`, import.meta.url), "utf8").match(/title="(?:Send to friend|Add friend)"[^>]*className="(w-[^"]+)"/)[1];
   assert.equal(width("ShareToFriendModal"), width("AddFriendModal"));
+});
+
+test("the friends dock never signs in to the server on its own, open or closed", async () => {
+  for (const dock of [FriendsDockRail, FriendsDockExpanded]) {
+    for (const mode of ["guest", "account"]) {
+      const h = await mount(React.createElement(dock), { mode, social: { ...initialSocial, ready: false, connection: "offline", profile: null } });
+      try {
+        await h.run(() => new Promise((r) => setTimeout(r, 20)));
+        assert.deepEqual(calls.filter(([name]) => name.startsWith("social")), [], `${dock.name}, ${mode}`);
+      } finally { await h.close(); }
+    }
+  }
 });

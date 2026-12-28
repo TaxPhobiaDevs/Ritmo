@@ -15,11 +15,13 @@ import { joinRoom } from "./rooms";
 import { useSession } from "./session";
 import { cleanMessageBody, socialTrack } from "./socialValidation";
 import { ipcMessage } from "./spotify";
+import { isExpandedViewport } from "./viewport";
 import { visibleActivity } from "./visualActivity";
 import { usePlayer } from "../stores/player";
+import { usePanelLayout } from "../stores/panelLayout";
 import { useRoom } from "../stores/room";
 import { applyMessageEvent, applyRead, initialSocial, mergePage, messagePreview, upsertMessage, useSocial, type SocialState } from "../stores/social";
-import { useUI, type ShareDraft, type View } from "../stores/ui";
+import { friendsShown, useUI, type ShareDraft, type View } from "../stores/ui";
 import type { ChatMessage, RoomFriendInvite, SocialAttachment, SocialConnectionState, SocialEvent } from "../types";
 
 const PRESENCE_EVERY_MS = 45_000;
@@ -297,8 +299,11 @@ function songChanged(): void {
 
 const conversationIn = (view: { name: string; param?: string }): string | null => (view.name === "social" && view.param) || null;
 
-/** The chat that is open, or null. */
-export const activeConversationId = (): string | null => conversationIn(useUI.getState().view);
+/** The chat that is open, on the Social page or in the desktop shell's friends panel, or null. */
+export const activeConversationId = (): string | null => {
+  const { view, dockChatId } = useUI.getState();
+  return conversationIn(view) ?? (dockChatId && friendsShown() && isExpandedViewport() ? dockChatId : null);
+};
 
 /** The chat whose end is on screen (setThreadAtEnd). */
 let atEndOf: string | null = null;
@@ -360,10 +365,15 @@ function stopTyping(conversationId?: string): void {
 /** Opens the chat with a friend, making it the first time. */
 export async function openChat(friendId: string): Promise<void> {
   const conversationId = await chatWith(friendId, (err) => toast(err, "Couldn't open the chat"));
-  if (!conversationId) return;
+  if (conversationId) showChat(conversationId);
+}
+
+/** Shows a chat beside the page in the desktop shell; on the Social page when that is open, or there is no room beside. */
+export function showChat(conversationId: string): void {
   const ui = useUI.getState();
+  if (ui.view.name !== "social" && isExpandedViewport()) ui.setDockChatId(conversationId);
   // From one open chat to another is not a step of history.
-  (conversationIn(ui.view) ? ui.replaceView : ui.navigate)({ name: "social", param: conversationId });
+  else (conversationIn(ui.view) ? ui.replaceView : ui.navigate)({ name: "social", param: conversationId });
 }
 
 /** Null when it can't be opened, or the account changed meanwhile. */
@@ -659,7 +669,7 @@ export function listenForSocial(): () => void {
     account = now;
     forget();
     // The chat and the windows that were open are the previous account's.
-    useUI.setState({ shareDraft: null, addFriend: null });
+    useUI.setState({ shareDraft: null, addFriend: null, dockChatId: null });
     if (activeConversationId()) useUI.getState().replaceView({ name: "social" });
     if (leaving) {
       const keep = (e: { view: View }): boolean => e.view.name !== "social" || !e.view.param;
@@ -669,6 +679,13 @@ export function listenForSocial(): () => void {
     if (mode !== "account") return;
     resumeSocial();
     void takeFriendLink();
+  };
+  let open = activeConversationId();
+  const followOpenChat = (): void => {
+    // On the Social page the chat is the page's: only one is open at a time.
+    if (useUI.getState().view.name === "social" && useUI.getState().dockChatId) useUI.setState({ dockChatId: null });
+    const now = activeConversationId();
+    if (now !== open) watchTyping((open = now));
   };
   const stops = [
     store.subscribe((s, prev) => {
@@ -687,10 +704,8 @@ export function listenForSocial(): () => void {
       // Joining signed this account in to the server: friends can connect now, still without creating one.
       if (code && social().connection === "offline") resumeSocial();
     }),
-    useUI.subscribe((ui, prev) => {
-      const open = conversationIn(ui.view);
-      if (open !== conversationIn(prev.view)) watchTyping(open);
-    }),
+    useUI.subscribe(followOpenChat),
+    usePanelLayout.subscribe(followOpenChat),
     visibleActivity.subscribe(() => {
       updatePresence();
       markReadIfReading();

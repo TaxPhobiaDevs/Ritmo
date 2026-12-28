@@ -46,7 +46,8 @@ export function ResizablePanels({
   const [containerWidth, setContainerWidth] = useState(0);
   const [hydrated, setHydrated] = useState(usePanelLayout.persist.hasHydrated());
   const dockVisible = !!friendsDock;
-  const dockReserve = dockReserveWidth(dockVisible);
+  // With Now Playing hidden, its own share of the fit covers the dock.
+  const dockReserve = dockReserveWidth(dockVisible && !hideNowPlaying);
   const [resized, setResized] = useState<{
     preferred: PanelWidths;
     folded: boolean;
@@ -136,8 +137,9 @@ export function ResizablePanels({
         side="left"
         value={widths.library}
         min={LIBRARY_RAIL_WIDTH}
-        max={panelMaxWidth("library", widths, containerWidth, folded, dockReserve)}
-        disabled={disabled}
+        max={panelMaxWidth("library", widths, containerWidth, false, dockReserve)}
+        // Folded for want of room, not by the person: nothing they do here could open it.
+        disabled={disabled || (widths.rail && !folded)}
         onResize={resizeLibrary}
         onToggle={() => layout().setLibraryFolded(!folded)}
         onReset={() => {

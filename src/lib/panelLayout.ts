@@ -22,7 +22,7 @@ export interface PanelFit extends PanelWidths {
   rail: boolean;
 }
 
-export const DEFAULT_PANEL_WIDTHS: Readonly<PanelWidths> = { library: 272, nowPlaying: 324 };
+export const DEFAULT_PANEL_WIDTHS: Readonly<PanelWidths> = { library: 328, nowPlaying: 328 };
 
 const readWidth = (value: unknown, fallback: number): number =>
   typeof value === "number" && Number.isFinite(value)
@@ -49,7 +49,8 @@ export function dockReserveWidth(dockVisible: boolean): number {
 /** containerWidth excludes the shell's outer margins, but includes all dividers/gaps. */
 function panelBudget(containerWidth: number, folded: boolean, dockReserve = 0): number {
   const width = Number.isFinite(containerWidth) ? Math.floor(containerWidth) : 0;
-  // At the native window's 1000px minimum, keep CONTENT_MIN_WIDTH (480px) intact.
+  // At the native window's 1000px minimum, all three minimums fit. A hidden or
+  // unusually small browser preview still keeps the side panels at their minimums.
   const least = (folded ? LIBRARY_RAIL_WIDTH : PANEL_MIN_WIDTH) + PANEL_MIN_WIDTH;
   return Math.max(least, width - 2 * PANEL_DIVIDER_WIDTH - dockReserve - CONTENT_MIN_WIDTH);
 }
@@ -62,21 +63,15 @@ export function fitPanelWidths(
   dockReserve = 0
 ): PanelFit {
   const widths = readPanelWidths(preferred);
-  const rawAvailable =
-    (Number.isFinite(containerWidth) ? Math.floor(containerWidth) : 0) -
-    2 * PANEL_DIVIDER_WIDTH -
-    dockReserve -
-    CONTENT_MIN_WIDTH;
-
-  // When a slim 4th column (dock) is beside Now Playing at narrow desktop widths (e.g. 1000px),
-  // auto-fold the library to its rail so the centre page always keeps at least 480px.
-  const effectiveFolded = folded || (containerWidth > 0 && rawAvailable < 2 * PANEL_MIN_WIDTH);
+  // Two panels at their minimums and the dock leave a narrow window's page too little: the library folds meanwhile.
+  const least = 2 * PANEL_MIN_WIDTH + 2 * PANEL_DIVIDER_WIDTH + CONTENT_MIN_WIDTH + dockReserve;
+  const effectiveFolded = folded || (dockReserve > 0 && containerWidth > 0 && containerWidth < least);
   const budget = panelBudget(containerWidth, effectiveFolded, dockReserve);
 
   if (effectiveFolded) {
     return {
       library: LIBRARY_RAIL_WIDTH,
-      nowPlaying: Math.max(PANEL_MIN_WIDTH, Math.min(widths.nowPlaying, budget - LIBRARY_RAIL_WIDTH)),
+      nowPlaying: Math.min(widths.nowPlaying, budget - LIBRARY_RAIL_WIDTH),
       rail: true,
     };
   }

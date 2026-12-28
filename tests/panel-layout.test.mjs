@@ -9,7 +9,7 @@ const { outputFiles } = await build({
 });
 const {
   CONTENT_MIN_WIDTH, DEFAULT_PANEL_WIDTHS, LIBRARY_FOLD_AT, LIBRARY_RAIL_WIDTH, PANEL_DIVIDER_WIDTH, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH,
-  fitPanelWidths, foldsLibrary, panelMaxWidth, readPanelWidths, resizePanel,
+  dockReserveWidth, fitPanelWidths, foldsLibrary, panelMaxWidth, readPanelWidths, resizePanel,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 
 test("missing, partial and damaged saves recover independently for each panel", () => {
@@ -98,4 +98,20 @@ test("a drag folds and opens the library only across the fold line; keys fold be
   assert.equal(foldsLibrary(LIBRARY_RAIL_WIDTH + 8, true, true), false);
   assert.equal(foldsLibrary(LIBRARY_RAIL_WIDTH, true, true), true);
   assert.equal(foldsLibrary(LIBRARY_RAIL_WIDTH, false, true), true);
+});
+
+test("beside the friends dock the page keeps its minimum, and only a narrow window folds the library", () => {
+  const dock = dockReserveWidth(true);
+  assert.equal(dockReserveWidth(false), 0);
+  assert.deepEqual(fitPanelWidths(DEFAULT_PANEL_WIDTHS, 1264, false, dock), { ...DEFAULT_PANEL_WIDTHS, rail: false }, "the default window needs no change");
+  for (const folded of [false, true]) {
+    for (let width = 984; width <= 1920; width += 8) {
+      for (const size of [240, 328, 480]) {
+        const fitted = fitPanelWidths({ library: size, nowPlaying: size }, width, folded, dock);
+        assert.ok(width - fitted.library - fitted.nowPlaying - 2 * PANEL_DIVIDER_WIDTH - dock >= CONTENT_MIN_WIDTH, `${width}/${size}`);
+        assert.ok(fitted.nowPlaying >= PANEL_MIN_WIDTH && fitted.nowPlaying <= size);
+        assert.equal(fitted.rail, folded || width < 2 * PANEL_MIN_WIDTH + 2 * PANEL_DIVIDER_WIDTH + dock + CONTENT_MIN_WIDTH);
+      }
+    }
+  }
 });

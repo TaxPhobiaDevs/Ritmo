@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import type { SearchFilter, SocialAttachment, Track } from "../types";
+import { usePanelLayout } from "./panelLayout";
 
 export type ViewName =
   | "home"
@@ -141,9 +142,7 @@ export interface UIState {
   searchFilter: SearchFilter;
   /** Right panel mode: song details (default), the Queue sheet, or Rooms. */
   rightPanel: "details" | "queue" | "room";
-  /** Desktop far-right Friends Dock expanded to ~300px (folds Now Playing into a compact card at top). */
-  friendsDockExpanded: boolean;
-  /** Conversation id currently open inline inside the expanded Friends Dock, or null for the list. */
+  /** The chat open in the friends panel, or null for its list. */
   dockChatId: string | null;
   /** Saved rightPanel mode before entering RoomView (in-memory only, restored on leave). */
   rightPanelBeforeRoom: "details" | "queue" | "room" | null;
@@ -198,8 +197,10 @@ export interface UIState {
   setSearchFilter(f: SearchFilter): void;
   toggleQueue(): void;
   toggleRoom(): void;
-  toggleFriendsDock(): void;
-  setFriendsDockExpanded(open: boolean): void;
+  /** Opens the friends dock into its panel, over the queue or the Room if they are there. */
+  openFriends(): void;
+  closeFriends(): void;
+  /** A chat in the friends panel (opening it), or null for its list. */
   setDockChatId(id: string | null): void;
   toggleRightRailInRoom(): void;
   toggleLyrics(): void;
@@ -275,7 +276,6 @@ export const useUI = create<UIState>((set, get) => ({
   searchQuery: "",
   searchFilter: "all",
   rightPanel: "details" as "details" | "queue" | "room",
-  friendsDockExpanded: false,
   dockChatId: null,
   rightPanelBeforeRoom: null,
   rightRailHiddenInRoom: true,
@@ -450,38 +450,36 @@ export const useUI = create<UIState>((set, get) => ({
       if (!rightRailHiddenInRoom && rightPanel === "queue") {
         set({ rightRailHiddenInRoom: true, rightPanel: "details" });
       } else {
-        set({ rightRailHiddenInRoom: false, rightPanel: "queue", friendsDockExpanded: false });
+        set({ rightRailHiddenInRoom: false, rightPanel: "queue" });
       }
       return;
     }
-    const opening = rightPanel !== "queue";
-    set({
-      rightPanel: opening ? "queue" : "details",
-      ...(opening ? { friendsDockExpanded: false } : {}),
-    });
+    set({ rightPanel: rightPanel === "queue" ? "details" : "queue" });
   },
 
   toggleRoom() {
     // Never duplicate RoomPanel inside RightRail while RoomView is open.
     if (get().view.name === "room") return;
-    const opening = get().rightPanel !== "room";
-    set({
-      rightPanel: opening ? "room" : "details",
-      ...(opening ? { friendsDockExpanded: false } : {}),
-    });
+    set({ rightPanel: get().rightPanel === "room" ? "details" : "room" });
   },
 
-  toggleFriendsDock() {
-    const next = !get().friendsDockExpanded;
-    set({ friendsDockExpanded: next, ...(next ? {} : { dockChatId: null }) });
+  openFriends() {
+    usePanelLayout.getState().setFriendsOpen(true);
+    set({ rightPanel: "details", rightRailHiddenInRoom: false });
   },
 
-  setFriendsDockExpanded(open) {
-    set({ friendsDockExpanded: open, ...(open ? {} : { dockChatId: null }) });
+  closeFriends() {
+    // In a Room only its space is given back: elsewhere the panel stays as the person left it.
+    if (get().view.name === "room") set({ rightRailHiddenInRoom: true, dockChatId: null });
+    else {
+      usePanelLayout.getState().setFriendsOpen(false);
+      set({ dockChatId: null });
+    }
   },
 
-  setDockChatId(id) {
-    set({ dockChatId: id, ...(id ? { friendsDockExpanded: true } : {}) });
+  setDockChatId(dockChatId) {
+    set({ dockChatId });
+    if (dockChatId) get().openFriends();
   },
 
   toggleRightRailInRoom() {
@@ -589,3 +587,13 @@ export const useUI = create<UIState>((set, get) => ({
 export function hasBlockingOverlay(state: Pick<UIState, "activeModals" | "dialog" | "contextMenu" | "playlistPicker">): boolean {
   return state.activeModals > 0 || state.dialog !== null || state.contextMenu !== null || state.playlistPicker !== null;
 }
+
+const friendsShownIn = (ui: UIState, open: boolean): boolean =>
+  open && ui.rightPanel === "details" && !(ui.view.name === "room" && ui.rightRailHiddenInRoom);
+
+/** Whether the desktop shell's right column is the friends panel: left open, and neither the queue nor a Room is there. */
+export const friendsShown = (): boolean => friendsShownIn(useUI.getState(), usePanelLayout.getState().friendsOpen);
+export const useFriendsShown = (): boolean => {
+  const open = usePanelLayout((s) => s.friendsOpen);
+  return useUI((s) => friendsShownIn(s, open));
+};

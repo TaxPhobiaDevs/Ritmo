@@ -13,9 +13,6 @@ import { ambientNow, watchAmbient } from "../lib/ambient";
 import { useSettings } from "../stores/settings";
 import { ditherGlowSupported, rgbOf, type GlowPaint, type GlowSpec, type Rgb } from "../lib/ditherGlow";
 
-/** .glass-pill (the side panels) or .chrome-glass (the top bar). */
-export type GlassRecipe = "pill" | "chrome";
-
 export const useGlassDrawn = (): boolean => {
   const enabled = useSettings((s) => s.liquidGlass && !s.reduceDynamicBlur);
   return enabled && ditherGlowSupported();
@@ -47,23 +44,19 @@ const glow = (cx: number, cy: number, rx: number, ry: number, color: Rgb, alpha:
 });
 const flat = (color: Rgb, alpha: number): GlowPaint => ({ kind: "linear", stops: [{ at: 0, color, alpha }] });
 
-/** The glass over the window's background, as index.css draws them (.ambient-root, .glass-pill, .chrome-glass). */
-export function glassSpec(recipe: GlassRecipe, primary: string, secondary: string): GlowSpec {
-  const sat = recipe === "pill" ? 1.5 : 1.4;
-  const a0 = saturated(rgbOf(primary), sat);
-  const a1 = saturated(rgbOf(secondary), sat);
+/** The glass over the window's background, as surfaces.css draws them (.ambient-root, .glass-pill). */
+export function glassSpec(primary: string, secondary: string): GlowSpec {
+  const a0 = saturated(rgbOf(primary), 1.5);
+  const a1 = saturated(rgbOf(secondary), 1.5);
   // .ambient-root's glows, the bottom one first (CSS lists layers top first), on its black.
   const behind = [glow(0.5, 1.22, 1500, 860, a0, 0.045, 0.62), glow(0.94, -0.1, 1000, 680, a1, 0.08, 0.58), glow(0.12, -0.14, 1200, 760, a0, 0.1, 0.62)];
-  const glass =
-    recipe === "pill"
-      ? [flat([18, 18, 18], 0.4), { kind: "linear", angle: 165, stops: [{ at: 0, color: WHITE, alpha: 0.045 }, { at: 0.55, color: WHITE, alpha: 0.015 }] } satisfies GlowPaint]
-      : [flat([0, 0, 0], 0.72)];
+  const glass = [flat([18, 18, 18], 0.4), { kind: "linear", angle: 165, stops: [{ at: 0, color: WHITE, alpha: 0.045 }, { at: 0.55, color: WHITE, alpha: 0.015 }] } satisfies GlowPaint];
   return { blur: 0, base: [0, 0, 0], under: [...behind, ...glass] };
 }
 
-export function GlassBackdrop({ recipe }: { recipe: GlassRecipe }) {
+export function GlassBackdrop() {
   const drawn = useGlassDrawn();
   const palette = useSyncExternalStore(watchAmbient, ambientNow);
   if (!drawn) return null;
-  return <DitherGlow className="glass-backdrop" spec={glassSpec(recipe, palette.primary, palette.secondary)} />;
+  return <DitherGlow className="glass-backdrop" spec={glassSpec(palette.primary, palette.secondary)} />;
 }

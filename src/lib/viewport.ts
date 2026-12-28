@@ -58,6 +58,9 @@ function readViewportInfo(): ViewportInfo {
   return classifyViewport(window.innerWidth, window.innerHeight, isDesktop, isIOS);
 }
 
+/** The desktop shell, with its side panels, is what fits this window. */
+export const isExpandedViewport = (): boolean => readViewportInfo().isExpanded;
+
 function syncDocumentViewportClass(info: ViewportInfo): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;

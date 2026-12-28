@@ -76,11 +76,9 @@ function useDockSocialData() {
   const badge = useSocial(socialBadge);
   const unreadTotal = useSocial(unreadMessages);
 
-  useEffect(() => {
-    if (!signedIn) return;
-    void ensureSocial();
-    return watchPresence();
-  }, [signedIn, account]);
+  // Always on screen, so it must not sign anyone in to the server: only the button that starts Friends does (PRIVACY.md).
+  const hasFriends = friends.length > 0;
+  useEffect(() => (signedIn && hasFriends ? watchPresence() : undefined), [signedIn, account, hasFriends]);
 
   const chatByPeer = useMemo(() => {
     const map = new Map<string, ConversationSummary>();
@@ -361,7 +359,7 @@ export function FriendsDockRail() {
           glassDrawn ? " glass-drawn" : ""
         }`}
       >
-        <GlassBackdrop recipe="pill" />
+        <GlassBackdrop />
 
         {/* Top expand control — mirrors the folded Library rail's expand button */}
         <div className="shrink-0 flex flex-col items-center pt-3 pb-1.5 w-full">
@@ -371,7 +369,7 @@ export function FriendsDockRail() {
               data-dock-expand=""
               aria-label="Expand friends panel"
               aria-expanded={false}
-              onClick={() => useUI.getState().setFriendsDockExpanded(true)}
+              onClick={() => useUI.getState().openFriends()}
               className="relative grid place-items-center w-10 h-10 rounded-full text-ink-hi/75 hover:text-ink-hi hover:bg-ink-hi/[0.08] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             >
               <PanelRightOpen className="w-[18px] h-[18px]" />
@@ -393,7 +391,7 @@ export function FriendsDockRail() {
               <button
                 type="button"
                 aria-label="Sign in to see friends"
-                onClick={() => useUI.getState().setFriendsDockExpanded(true)}
+                onClick={() => useUI.getState().openFriends()}
                 className="w-11 h-11 rounded-full bg-ink-hi/[0.06] hover:bg-ink-hi/[0.11] text-ink-hi/70 hover:text-ink-hi grid place-items-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
               >
                 <Users className="w-4 h-4" />
@@ -408,7 +406,7 @@ export function FriendsDockRail() {
               <button
                 type="button"
                 aria-label="Open friends panel"
-                onClick={() => useUI.getState().setFriendsDockExpanded(true)}
+                onClick={() => useUI.getState().openFriends()}
                 className="w-11 h-11 rounded-full bg-ink-hi/[0.06] hover:bg-ink-hi/[0.11] text-ink-hi/65 hover:text-ink-hi grid place-items-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
               >
                 <Users className="w-4 h-4" />
@@ -539,7 +537,7 @@ export function FriendsDockExpanded() {
   const data = useDockSocialData();
   const [tab, setTab] = useState<"friends" | "chats">("friends");
   const dockChatId = useUI((s) => s.dockChatId);
-  const collapse = () => useUI.getState().setFriendsDockExpanded(false);
+  const collapse = () => useUI.getState().closeFriends();
 
   const openConversation = useMemo(
     () => (dockChatId ? data.conversations.find((c) => c.id === dockChatId) ?? null : null),
@@ -665,7 +663,7 @@ export function FriendsDockExpanded() {
         glassDrawn ? " glass-drawn" : ""
       }`}
     >
-      <GlassBackdrop recipe="pill" />
+      <GlassBackdrop />
 
       {/* Top: Now Playing folded to a slim compact card */}
       <CompactNowPlayingCard onRestore={collapse} />

@@ -55,7 +55,7 @@ import { homeVisualActivity, VisualScope } from "./lib/visualScope";
 import { usePlayer } from "./stores/player";
 import { useLibrary } from "./stores/library";
 import { useSettings } from "./stores/settings";
-import { hasBlockingOverlay, useUI } from "./stores/ui";
+import { hasBlockingOverlay, useFriendsShown, useUI } from "./stores/ui";
 import { AlbumView } from "./views/AlbumView";
 import { ArtistView } from "./views/ArtistView";
 import { DownloadsView } from "./views/DownloadsView";
@@ -349,7 +349,7 @@ export default function App() {
   const fullHeight = viewName === "room" || viewName === "social";
   const socialList = useUI((s) => s.view.name === "social" && !s.view.param);
   const rightPanel = useUI((s) => s.rightPanel);
-  const friendsDockExpanded = useUI((s) => s.friendsDockExpanded);
+  const friendsPanel = useFriendsShown();
   const rightRailHiddenInRoom = useUI((s) => s.rightRailHiddenInRoom);
   const viewReloadNonce = useUI((s) => s.viewReloadNonce);
   const pendingScroll = useUI((s) => s.pendingScroll);
@@ -734,10 +734,10 @@ export default function App() {
                 The 8px gaps are draggable, and Your Library folds to a rail of covers; 4px strip above the play bar. */}
             <ResizablePanels
               library={(rail) => <Sidebar rail={rail} hasFriendsDock />}
-              nowPlaying={friendsDockExpanded ? <FriendsDockExpanded /> : <RightRail />}
-              friendsDock={friendsDockExpanded ? undefined : <FriendsDockRail />}
-              rightPanelLabel={friendsDockExpanded ? "Friends" : "Now Playing"}
-              hideNowPlaying={viewName === "room" && rightRailHiddenInRoom && !friendsDockExpanded}
+              nowPlaying={friendsPanel ? <FriendsDockExpanded /> : <RightRail />}
+              friendsDock={friendsPanel ? undefined : <FriendsDockRail />}
+              rightPanelLabel={friendsPanel ? "Friends" : "Now Playing"}
+              hideNowPlaying={viewName === "room" && rightRailHiddenInRoom}
             >
               {mainPane}
             </ResizablePanels>

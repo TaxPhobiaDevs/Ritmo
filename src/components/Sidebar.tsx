@@ -814,7 +814,7 @@ function LibraryPill({
         }
       }}
     >
-      <GlassBackdrop recipe="pill" />
+      <GlassBackdrop />
       {/* The whole-panel glow while a playlist/artist hovers over the panel. */}
       {libHover && (
         <div

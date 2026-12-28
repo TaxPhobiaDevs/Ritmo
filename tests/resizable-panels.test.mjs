@@ -43,7 +43,7 @@ new Function("require", "module", "exports", outputFiles[0].text)(require, modul
 const { ResizablePanels, usePanelLayout } = module.exports;
 await usePanelLayout.persist.rehydrate();
 
-async function mount({ widths = { library: 400, nowPlaying: 400 }, width = 1904, delayed = false } = {}) {
+async function mount({ widths = { library: 400, nowPlaying: 400 }, width = 1904, delayed = false, dock = false } = {}) {
   containerWidth = width;
   let mounts = 0;
   let writes = 0;
@@ -66,6 +66,7 @@ async function mount({ widths = { library: 400, nowPlaying: 400 }, width = 1904,
   await act(async () => root.render(React.createElement(ResizablePanels, {
     library: (rail) => React.createElement("aside", { id: "library-panel", "data-rail": rail ? "" : undefined }, "Library"),
     nowPlaying: React.createElement("aside", { id: "now-playing-panel" }, "Now Playing"),
+    friendsDock: dock ? React.createElement("aside", { id: "friends-dock" }, "Friends") : undefined,
   }, React.createElement(Page))));
   const dividers = [...target.querySelectorAll("[role='separator']")];
   return {
@@ -230,5 +231,24 @@ test("a folded library stays folded in a narrow window, and reset opens it", asy
     await act(async () => usePanelLayout.getState().resetWidths());
     assert.equal(h.rail(), false);
     assert.deepEqual(h.values(), [244, 244]);
+  } finally { await h.close(); }
+});
+
+test("beside the friends dock a narrow window folds the library for as long as it is narrow", async () => {
+  const h = await mount({ dock: true });
+  try {
+    assert.deepEqual(h.values(), [400, 400]);
+    await h.resizeWindow(984);
+    assert.equal(h.rail(), true);
+    assert.ok(984 - h.values().reduce((sum, n) => sum + n, 0) - 16 - 80 >= 480);
+    assert.equal(h.dividers[0].getAttribute("aria-disabled"), "true", "there is no room to open it");
+    await h.key(0, "Enter");
+    await h.key(0, "ArrowRight");
+    assert.equal(usePanelLayout.getState().libraryFolded, false, "the person didn't fold it");
+    assert.deepEqual(usePanelLayout.getState().widths, { library: 400, nowPlaying: 400 });
+    await h.resizeWindow(1904);
+    assert.equal(h.rail(), false);
+    assert.deepEqual(h.values(), [400, 400]);
+    assert.equal(h.dividers[0].getAttribute("aria-disabled"), null);
   } finally { await h.close(); }
 });
