@@ -14,6 +14,7 @@ import { PGlite } from "@electric-sql/pglite";
 const file = (name) => readFileSync(new URL(`../supabase/migrations/${name}.sql`, import.meta.url), "utf8");
 const BEFORE = ["0002-rooms", "0003-display-names", "0004-room-queue-and-away", "0005-advisor-fixes", "0008-rooms-v2", "0009-rooms-hardening"].map(file);
 const SOCIAL = file("0011-friends-and-chat");
+const LIVE_PRESENCE = file("0012-live-presence");
 const ROLES = "create role anon nologin; create role authenticated nologin;";
 // Supabase's defaults for new tables and functions in public; a project can switch them off.
 const AUTO_GRANT = `
@@ -67,7 +68,7 @@ function template(autoGrant) {
         await db.query("insert into auth.users (id) values ($1)", [id]);
         if (name) await db.query("insert into public.profiles (id, username) values ($1, $2)", [id, name]);
       }
-      for (const sql of [...BEFORE, SOCIAL]) await db.exec(sql);
+      for (const sql of [...BEFORE, SOCIAL, LIVE_PRESENCE]) await db.exec(sql);
       const dump = await db.dumpDataDir("none");
       await db.close();
       return dump;
@@ -1011,4 +1012,40 @@ test("room_join and room_remove keep their 0009/0002 behaviour", async (t) => {
   assert.equal((await db.query("select 1 from public.rooms where id = $1", [room.id])).rows.length, 0);
   await db.query("update public.rooms set expires_at = now() - interval '1 minute'");
   await assert.rejects(call(CAROL, "room_join", [other.code]), /No room with that code/);
+});
+
+test("0012: friends hear at once who comes, goes or does something else; nobody hears a plain heartbeat or someone hidden", async (t) => {
+  const { db, call, befriend, events } = await database(t);
+  await db.exec(LIVE_PRESENCE); // twice does no harm
+  await befriend(ALICE, BOB);
+  let seen = 0;
+  const heard = async (user = ALICE) => {
+    const all = (await events(user, "presence_changed")).length;
+    const news = all - seen;
+    seen = all;
+    return news;
+  };
+  await call(BOB, "social_heartbeat", [true]);
+  assert.equal(await heard(), 1, "online");
+  await call(BOB, "social_heartbeat", [true]);
+  assert.equal(await heard(), 0, "still here");
+  await call(BOB, "social_heartbeat", [true, song(1)]);
+  assert.equal(await heard(), 1, "a song");
+  await db.query("update public.social_presence set updated_at = now() - interval '10 minutes' where user_id = $1", [BOB]);
+  await heard();
+  await call(BOB, "social_heartbeat", [true, song(1)]);
+  assert.equal(await heard(), 1, "back after being lost");
+  const room = await call(BOB, "room_create");
+  assert.equal(await heard(), 1, "in a room");
+  await call(BOB, "room_leave", [room.id ?? room.state?.id]);
+  assert.equal(await heard(), 1, "out of it");
+  await call(BOB, "social_heartbeat", [false]);
+  assert.equal(await heard(), 1, "offline");
+  await call(BOB, "social_update_profile", [null, false, null, null]);
+  assert.equal(await heard(), 1, "hidden from now on");
+  await call(BOB, "social_heartbeat", [true]);
+  await call(BOB, "room_create");
+  assert.equal(await heard(), 0, "nothing gives a hidden person away");
+  assert.equal((await events(CAROL, "presence_changed")).length, 0, "strangers hear nothing");
+  assert.deepEqual((await events(ALICE, "presence_changed"))[0], {}, "and it says nothing by itself");
 });
