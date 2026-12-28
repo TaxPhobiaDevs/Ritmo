@@ -46,17 +46,32 @@ const messages = (id: string): ChatMessage[] => {
 };
 
 export function mockSocial(api: RitmoApi): void {
+  const mode = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("social") : null;
+  const isGuest = mode === "guest";
+  const isNew = mode === "new";
+  const isEmpty = mode === "empty";
+  const isError = mode === "error";
+
   Object.assign(api, {
-    authGetSession: async () => ({
-      mode: "account", kind: "drive", userId: "me", email: null, username: null, displayName: "Preview", freshInstall: false,
-    }),
-    socialConnect: async () => "connected",
+    authGetSession: async () =>
+      isGuest
+        ? { mode: "guest", kind: null, userId: null, email: null, username: null, displayName: "Guest", freshInstall: false }
+        : { mode: "account", kind: "drive", userId: "me", email: null, username: null, displayName: "Preview", freshInstall: false },
+    socialConnect: async (create: boolean) => {
+      if (isError) throw new Error("Couldn't reach Ritmo's server");
+      if (isNew && !create) return "offline";
+      return "connected";
+    },
     socialBootstrap: async () => ({
       profile: { ...person(0, "Preview", "preview"), userId: "me", friendCode: "PREVIEW1", suggestedHandle: null, showOnline: true, shareListening: true, allowRoomInvites: true },
-      friends, incoming: [{ ...person(9, "Nina", "nina"), createdAtMs: now }], outgoing: [], blocked: [], roomInvites: [],
+      friends: isEmpty ? [] : friends,
+      incoming: isEmpty ? [] : [{ ...person(9, "Nina", "nina"), createdAtMs: now }],
+      outgoing: [],
+      blocked: [],
+      roomInvites: [],
     }),
-    socialFriendsPresence: async () => presence,
-    socialListConversations: async () => conversations,
+    socialFriendsPresence: async () => (isEmpty ? [] : presence),
+    socialListConversations: async () => (isEmpty ? [] : conversations),
     socialOpenDm: async (id: string) => conversations.find((c) => c.peer.userId === id) ?? conversations[0],
     socialGetMessages: async (id: string) => ({ messages: messages(id), hasMore: false }),
   } as Partial<RitmoApi>);
