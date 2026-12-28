@@ -171,6 +171,13 @@ function SectionView({ section }: { section: HomeSection }) {
   );
 }
 
+function greetingForNow(): string {
+  const h = new Date().getHours();
+  if (h < 12) return "Good morning";
+  if (h < 18) return "Good afternoon";
+  return "Good evening";
+}
+
 export function HomeView() {
   const { sections, profile } = useHomeFeed();
   // The glow at the top of the pane is global (components/CoverGlow): at rest
@@ -179,9 +186,12 @@ export function HomeView() {
 
   return (
     <div className="relative">
-      {/* No greeting: Home opens straight on your music. The heading stays for screen readers. */}
-      <h1 className="sr-only">Home</h1>
-      <div className="relative space-y-10">
+      <header className="mb-4">
+        <h1 className="text-[30px] font-extrabold tracking-[-0.03em] leading-none text-ink-hi">
+          {greetingForNow()}
+        </h1>
+      </header>
+      <div className="relative space-y-6">
 
         {sections.map((section) => (
           // A press inside a row counts for its kind: the rows you play from rise on your next visit.

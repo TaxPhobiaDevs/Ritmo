@@ -16,6 +16,7 @@ import { PlaylistPicker } from "./components/PlaylistPicker";
 import { Onboarding } from "./views/OnboardingView";
 import { PlayerBar } from "./components/PlayerBar";
 import { RightRail } from "./components/RightRail";
+import { FriendsDockExpanded, FriendsDockRail } from "./components/social/FriendsDock";
 import { ResizablePanels } from "./components/ResizablePanels";
 import { Sidebar } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
@@ -348,6 +349,7 @@ export default function App() {
   const fullHeight = viewName === "room" || viewName === "social";
   const socialList = useUI((s) => s.view.name === "social" && !s.view.param);
   const rightPanel = useUI((s) => s.rightPanel);
+  const friendsDockExpanded = useUI((s) => s.friendsDockExpanded);
   const rightRailHiddenInRoom = useUI((s) => s.rightRailHiddenInRoom);
   const viewReloadNonce = useUI((s) => s.viewReloadNonce);
   const pendingScroll = useUI((s) => s.pendingScroll);
@@ -728,12 +730,14 @@ export default function App() {
         ) : (
           <>
             <TopBar />
-            {/* Three-pane shell: sidebar · content · right rail, over a black canvas.
+            {/* Desktop shell: sidebar · content · right panel (Now Playing, or expanded Friends with compact Now Playing) · slim Friends Dock.
                 The 8px gaps are draggable, and Your Library folds to a rail of covers; 4px strip above the play bar. */}
             <ResizablePanels
-              library={(rail) => <Sidebar rail={rail} />}
-              nowPlaying={<RightRail />}
-              hideNowPlaying={viewName === "room" && rightRailHiddenInRoom}
+              library={(rail) => <Sidebar rail={rail} hasFriendsDock />}
+              nowPlaying={friendsDockExpanded ? <FriendsDockExpanded /> : <RightRail />}
+              friendsDock={friendsDockExpanded ? undefined : <FriendsDockRail />}
+              rightPanelLabel={friendsDockExpanded ? "Friends" : "Now Playing"}
+              hideNowPlaying={viewName === "room" && rightRailHiddenInRoom && !friendsDockExpanded}
             >
               {mainPane}
             </ResizablePanels>

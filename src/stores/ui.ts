@@ -141,6 +141,10 @@ export interface UIState {
   searchFilter: SearchFilter;
   /** Right panel mode: song details (default), the Queue sheet, or Rooms. */
   rightPanel: "details" | "queue" | "room";
+  /** Desktop far-right Friends Dock expanded to ~300px (folds Now Playing into a compact card at top). */
+  friendsDockExpanded: boolean;
+  /** Conversation id currently open inline inside the expanded Friends Dock, or null for the list. */
+  dockChatId: string | null;
   /** Saved rightPanel mode before entering RoomView (in-memory only, restored on leave). */
   rightPanelBeforeRoom: "details" | "queue" | "room" | null;
   /** While in RoomView, RightRail auto-collapses to give RoomView +336px; user can reopen on Details/Queue. */
@@ -194,6 +198,9 @@ export interface UIState {
   setSearchFilter(f: SearchFilter): void;
   toggleQueue(): void;
   toggleRoom(): void;
+  toggleFriendsDock(): void;
+  setFriendsDockExpanded(open: boolean): void;
+  setDockChatId(id: string | null): void;
   toggleRightRailInRoom(): void;
   toggleLyrics(): void;
   toggleNowPlaying(): void;
@@ -268,6 +275,8 @@ export const useUI = create<UIState>((set, get) => ({
   searchQuery: "",
   searchFilter: "all",
   rightPanel: "details" as "details" | "queue" | "room",
+  friendsDockExpanded: false,
+  dockChatId: null,
   rightPanelBeforeRoom: null,
   rightRailHiddenInRoom: true,
   lyricsCenter: false,
@@ -441,17 +450,38 @@ export const useUI = create<UIState>((set, get) => ({
       if (!rightRailHiddenInRoom && rightPanel === "queue") {
         set({ rightRailHiddenInRoom: true, rightPanel: "details" });
       } else {
-        set({ rightRailHiddenInRoom: false, rightPanel: "queue" });
+        set({ rightRailHiddenInRoom: false, rightPanel: "queue", friendsDockExpanded: false });
       }
       return;
     }
-    set({ rightPanel: rightPanel === "queue" ? "details" : "queue" });
+    const opening = rightPanel !== "queue";
+    set({
+      rightPanel: opening ? "queue" : "details",
+      ...(opening ? { friendsDockExpanded: false } : {}),
+    });
   },
 
   toggleRoom() {
     // Never duplicate RoomPanel inside RightRail while RoomView is open.
     if (get().view.name === "room") return;
-    set({ rightPanel: get().rightPanel === "room" ? "details" : "room" });
+    const opening = get().rightPanel !== "room";
+    set({
+      rightPanel: opening ? "room" : "details",
+      ...(opening ? { friendsDockExpanded: false } : {}),
+    });
+  },
+
+  toggleFriendsDock() {
+    const next = !get().friendsDockExpanded;
+    set({ friendsDockExpanded: next, ...(next ? {} : { dockChatId: null }) });
+  },
+
+  setFriendsDockExpanded(open) {
+    set({ friendsDockExpanded: open, ...(open ? {} : { dockChatId: null }) });
+  },
+
+  setDockChatId(id) {
+    set({ dockChatId: id, ...(id ? { friendsDockExpanded: true } : {}) });
   },
 
   toggleRightRailInRoom() {

@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   DEFAULT_PANEL_WIDTHS,
+  FRIENDS_DOCK_WIDTH,
   LIBRARY_RAIL_WIDTH,
   PANEL_DIVIDER_WIDTH,
   PANEL_MIN_WIDTH,
+  dockReserveWidth,
   fitPanelWidths,
   foldsLibrary,
   panelMaxWidth,
@@ -22,12 +24,18 @@ const SNAP_MS = 280;
 export function ResizablePanels({
   library,
   nowPlaying,
+  friendsDock,
+  rightPanelLabel = "Now Playing",
   hideNowPlaying = false,
   children,
 }: {
   /** Your Library, told whether it's showing as the rail. */
   library: (rail: boolean) => ReactNode;
   nowPlaying: ReactNode;
+  /** Optional 4th slim column on the far right edge (72px Friends Dock). */
+  friendsDock?: ReactNode;
+  /** Accessible label for the right divider. */
+  rightPanelLabel?: string;
   /** Temporarily hide the right rail (e.g. while RoomView is open) without mutating persisted widths. */
   hideNowPlaying?: boolean;
   children: ReactNode;
@@ -37,7 +45,15 @@ export function ResizablePanels({
   const folded = usePanelLayout((s) => s.libraryFolded);
   const [containerWidth, setContainerWidth] = useState(0);
   const [hydrated, setHydrated] = useState(usePanelLayout.persist.hasHydrated());
-  const [resized, setResized] = useState<{ preferred: PanelWidths; folded: boolean; containerWidth: number; widths: PanelFit } | null>(null);
+  const dockVisible = !!friendsDock;
+  const dockReserve = dockReserveWidth(dockVisible);
+  const [resized, setResized] = useState<{
+    preferred: PanelWidths;
+    folded: boolean;
+    containerWidth: number;
+    dockReserve: number;
+    widths: PanelFit;
+  } | null>(null);
 
   useEffect(() => {
     const off = usePanelLayout.persist.onFinishHydration(() => setHydrated(true));
@@ -51,7 +67,7 @@ export function ResizablePanels({
     const measure = (): void => {
       const width = el.clientWidth;
       setContainerWidth(width);
-      setResized((current) => current?.containerWidth === width ? current : null);
+      setResized((current) => (current?.containerWidth === width ? current : null));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -62,9 +78,13 @@ export function ResizablePanels({
   // A smaller window fits the saved widths temporarily. Making it larger brings
   // them back; only an intentional resize or reset changes the saved preference.
   // Refitting after every resize input would also move the untouched divider.
-  const widths = resized?.preferred === preferred && resized.folded === folded && resized.containerWidth === containerWidth
-    ? resized.widths
-    : fitPanelWidths(preferred, containerWidth, folded);
+  const widths =
+    resized?.preferred === preferred &&
+    resized.folded === folded &&
+    resized.containerWidth === containerWidth &&
+    resized.dockReserve === dockReserve
+      ? resized.widths
+      : fitPanelWidths(preferred, containerWidth, folded, dockReserve);
 
   // Folding and opening glide; a drag's own moves follow the pointer at once. The
   // transition has to arrive in the same commit as the new width, so it's set while
@@ -81,10 +101,10 @@ export function ResizablePanels({
 
   const layout = usePanelLayout.getState;
   const resize = (panel: SidePanel, width: number, foldedNow: boolean): void => {
-    const next = resizePanel(widths, panel, width, containerWidth, foldedNow);
+    const next = resizePanel(widths, panel, width, containerWidth, foldedNow, dockReserve);
     if (next[panel] === widths[panel] && next.rail === widths.rail) return;
     layout().setWidths({ ...preferred, [panel]: next[panel] });
-    setResized({ preferred: layout().widths, folded: foldedNow, containerWidth, widths: next });
+    setResized({ preferred: layout().widths, folded: foldedNow, containerWidth, dockReserve, widths: next });
   };
   const resizeLibrary = (requested: number, byKey: boolean): void => {
     if (foldsLibrary(requested, folded, byKey, widths.library)) {
@@ -98,9 +118,10 @@ export function ResizablePanels({
   };
 
   const disabled = !hydrated || containerWidth === 0;
+  const dockCols = dockVisible ? ` ${PANEL_DIVIDER_WIDTH}px ${FRIENDS_DOCK_WIDTH}px` : "";
   const gridTemplateColumns = hideNowPlaying
-    ? `${widths.library}px ${PANEL_DIVIDER_WIDTH}px minmax(0, 1fr)`
-    : `${widths.library}px ${PANEL_DIVIDER_WIDTH}px minmax(0, 1fr) ${PANEL_DIVIDER_WIDTH}px ${widths.nowPlaying}px`;
+    ? `${widths.library}px ${PANEL_DIVIDER_WIDTH}px minmax(0, 1fr)${dockCols}`
+    : `${widths.library}px ${PANEL_DIVIDER_WIDTH}px minmax(0, 1fr) ${PANEL_DIVIDER_WIDTH}px ${widths.nowPlaying}px${dockCols}`;
   return (
     <div
       ref={host}
@@ -115,7 +136,7 @@ export function ResizablePanels({
         side="left"
         value={widths.library}
         min={LIBRARY_RAIL_WIDTH}
-        max={panelMaxWidth("library", widths, containerWidth)}
+        max={panelMaxWidth("library", widths, containerWidth, folded, dockReserve)}
         disabled={disabled}
         onResize={resizeLibrary}
         onToggle={() => layout().setLibraryFolded(!folded)}
@@ -128,18 +149,24 @@ export function ResizablePanels({
       {!hideNowPlaying && (
         <>
           <PanelDivider
-            label="Now Playing"
+            label={rightPanelLabel}
             controls="now-playing-panel"
-            hint="Drag to resize Now Playing. Double-click to reset it."
+            hint={`Drag to resize ${rightPanelLabel}. Double-click to reset it.`}
             side="right"
             value={widths.nowPlaying}
             min={PANEL_MIN_WIDTH}
-            max={panelMaxWidth("nowPlaying", widths, containerWidth, folded)}
+            max={panelMaxWidth("nowPlaying", widths, containerWidth, folded, dockReserve)}
             disabled={disabled}
             onResize={(width) => resize("nowPlaying", width, folded)}
             onReset={() => layout().setWidths({ ...preferred, nowPlaying: DEFAULT_PANEL_WIDTHS.nowPlaying })}
           />
           {nowPlaying}
+        </>
+      )}
+      {dockVisible && (
+        <>
+          <div aria-hidden className="min-w-0" />
+          {friendsDock}
         </>
       )}
     </div>

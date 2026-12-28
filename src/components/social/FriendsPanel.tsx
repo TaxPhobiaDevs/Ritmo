@@ -11,7 +11,7 @@ import { useRoom } from "../../stores/room";
 import { useSocial } from "../../stores/social";
 import { useUI } from "../../stores/ui";
 import type { FriendPresence, SocialPerson } from "../../types";
-import { RoomAvatar } from "../RoomAvatar";
+import { RoomAvatar, type RoomAvatarSize } from "../RoomAvatar";
 import { Btn, EmptyState, IconBtn } from "../primitives";
 
 const DOTS: Partial<Record<FriendPresence["status"], [color: string, label: string]>> = {
@@ -20,11 +20,19 @@ const DOTS: Partial<Record<FriendPresence["status"], [color: string, label: stri
   in_room: ["bg-status-warn", "In a Room"],
 };
 
-export function SocialAvatar({ person, status = "offline" }: { person: SocialPerson; status?: FriendPresence["status"] }) {
+export function SocialAvatar({
+  person,
+  status = "offline",
+  size = "md",
+}: {
+  person: SocialPerson;
+  status?: FriendPresence["status"];
+  size?: RoomAvatarSize;
+}) {
   const dot = DOTS[status];
   return (
     <span className="relative shrink-0 inline-flex">
-      <RoomAvatar userId={person.userId} name={person.displayName} avatarUrl={person.avatarUrl} />
+      <RoomAvatar userId={person.userId} name={person.displayName} avatarUrl={person.avatarUrl} size={size} />
       {dot && (
         <>
           <span aria-hidden className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-canvas ${dot[0]}`} />
