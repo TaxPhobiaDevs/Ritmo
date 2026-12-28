@@ -3,7 +3,7 @@
  * Typing and presence are kept out of the bubbles' props, so they never redraw them.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Copy, ListMusic, MoreHorizontal, Music2, Pencil, Reply, Send, SmilePlus, Trash2, UserPlus, X } from "lucide-react";
+import { Copy, ListMusic, MoreHorizontal, Music2, Pencil, Plus, Reply, Send, SmilePlus, Trash2, UserPlus, X } from "lucide-react";
 import { requireBridge } from "../../lib/bridge";
 import { isMobile } from "../../lib/platform";
 import {
@@ -289,6 +289,31 @@ function Composer({ conversation, loaded, replyTo, editing, done, edited, sent }
     }
   };
 
+  const addMenu = (): MenuItem[] => {
+    const playlists = useLibrary.getState().playlists;
+    return [
+      {
+        label: "Send this song",
+        note: shareable?.title ?? (song ? "Songs on this computer can't be sent" : "Nothing playing"),
+        icon: Music2,
+        disabled: !shareable,
+        action: () => {
+          if (!shareable) return;
+          void sendMessage(id, { attachment: { kind: "track", track: shareable } });
+          sent();
+        },
+      },
+      {
+        label: "Send a playlist",
+        note: playlists.length ? "Pick one of yours" : "No playlists yet",
+        icon: ListMusic,
+        disabled: sharing || !playlists.length,
+        children: playlists.map((p) => ({ label: p.name, action: () => void sharePlaylist(p) })),
+      },
+      ...(inRoom ? [{ label: "Invite to Room", note: "The one you're in", icon: UserPlus, disabled: inviting, action: invite }] : []),
+    ];
+  };
+
   const action = "w-11 h-11 shrink-0 grid place-items-center disabled:opacity-40";
   const banner = editing ? "Editing message" : replyTo ? `Replying to: ${messagePreview(replyTo)}` : null;
   return (
@@ -307,48 +332,18 @@ function Composer({ conversation, loaded, replyTo, editing, done, edited, sent }
           <IconBtn icon={X} title={editing ? "Cancel edit" : "Cancel reply"} className={action} onClick={done} />
         </div>
       )}
-      <div className="flex items-center gap-1">
-        <fieldset disabled={!loaded} className="contents">
-          <button
-            type="button"
-            aria-label="Share now playing"
-            title="Share now playing"
-            disabled={!shareable}
-            onClick={() => {
-              if (!shareable) return;
-              void sendMessage(id, { attachment: { kind: "track", track: shareable } });
-              sent();
-            }}
-            className={`${action} rounded-lg text-ink-faint hover:text-ink-hi`}
-          >
-            <Music2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="Share a playlist"
-            title="Share a playlist"
-            aria-haspopup="menu"
-            disabled={sharing}
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              const playlists = useLibrary.getState().playlists;
-              useUI.getState().openContextMenu(
-                r.left,
-                r.top,
-                playlists.length
-                  ? playlists.map((p) => ({ label: p.name, action: () => void sharePlaylist(p) }))
-                  : [{ label: "No playlists yet", disabled: true }],
-                { above: true }
-              );
-            }}
-            className={`${action} rounded-lg text-ink-faint hover:text-ink-hi`}
-          >
-            <ListMusic className="w-4 h-4" />
-          </button>
-          {inRoom && <IconBtn icon={UserPlus} title="Invite to Room" className={action} disabled={inviting} onClick={invite} />}
-        </fieldset>
-      </div>
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-1.5">
+        <IconBtn
+          icon={Plus}
+          title="Add to message"
+          aria-haspopup="menu"
+          disabled={!loaded}
+          className={`${action} rounded-full`}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            useUI.getState().openContextMenu(r.left, r.top - 4, addMenu(), { above: true });
+          }}
+        />
         <textarea
           ref={field}
           rows={1}

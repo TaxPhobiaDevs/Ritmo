@@ -35,6 +35,7 @@ const require = createRequire(import.meta.url);
 const { outputFiles } = await build({
   stdin: {
     contents: [
+      `export { usePlayer } from "./src/stores/player";`,
       `export { SocialView, SocialRoomSwitch } from "./src/views/SocialView";`,
       `export { AddFriendModal } from "./src/components/social/AddFriendModal";`,
       `export { FriendsDockRail, FriendsDockExpanded } from "./src/components/social/FriendsDock";`,
@@ -66,7 +67,7 @@ const { outputFiles } = await build({
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { FriendsDockRail, FriendsDockExpanded, SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, useRoom, openChat, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft, NoticeStack, SocialInviteBanner, InRoomFriendAction, DiscordJoinRequestBanner, RoomInviteModal, useDiscord } = module.exports;
+const { FriendsDockRail, FriendsDockExpanded, SocialView, SocialRoomSwitch, AddFriendModal, BottomTabBar, useUI, useSocial, initialSocial, useSession, ChatThread, messageMenuItems, ChatAttachmentCard, SharedPlaylistModal, useLibrary, useRoom, openChat, ShareToFriendModal, trackMenuItems, playlistOwnItems, shareItem, trackDraft, playlistDraft, NoticeStack, SocialInviteBanner, InRoomFriendAction, DiscordJoinRequestBanner, RoomInviteModal, useDiscord, usePlayer } = module.exports;
 
 const SAM = { userId: "sam", displayName: "Sam", handle: "sam", avatarUrl: null };
 const profile = { userId: "me", displayName: "Me", handle: null, avatarUrl: null, friendCode: "ABCD2345", suggestedHandle: null, showOnline: true, shareListening: true, allowRoomInvites: true };
@@ -474,7 +475,8 @@ test("Invite to Room and Cancel reply don't send what is being written", async (
   const h = await openThread([at(1)]);
   try {
     await type(h, "not yet");
-    await h.press(h.button("Invite to Room"));
+    await h.press(h.button("Add to message"));
+    await h.run(() => useUI.getState().contextMenu.items.find((i) => i.label === "Invite to Room").action());
     await menuAction(h, rows(h)[0], "Reply");
     await h.press(h.button("Cancel reply"));
     assert.ok(!calls.some(([n]) => n === "socialSendMessage"));
@@ -806,12 +808,45 @@ test("Invite to Room waits for its own answer", async () => {
   const h = await mount(React.createElement(ChatThread, { conversation: chat() }), { social: threadOf(), replies: { socialInviteToRoom: () => new Promise(() => {}) } });
   try {
     await h.run(() => useRoom.setState(inARoom()));
-    await h.press(h.button("Invite to Room"));
-    assert.ok(h.button("Invite to Room").disabled);
-    await h.press(h.button("Invite to Room"));
+    const item = async () => {
+      await h.press(h.button("Add to message"));
+      return useUI.getState().contextMenu.items.find((i) => i.label === "Invite to Room");
+    };
+    const first = await item();
+    await h.run(() => first.action());
+    assert.ok((await item()).disabled);
     assert.equal(calls.filter(([n]) => n === "socialInviteToRoom").length, 1);
   } finally {
     noRoom();
+    await h.close();
+  }
+});
+
+test("the + beside the field sends the song playing or a playlist", async () => {
+  const { playlists } = useLibrary.getState();
+  const h = await mount(React.createElement(ChatThread, { conversation: chat() }), { social: threadOf() });
+  const menu = async () => {
+    await h.press(h.button("Add to message"));
+    return useUI.getState().contextMenu.items;
+  };
+  try {
+    await h.run(() => useLibrary.setState({ playlists: [] }));
+    assert.deepEqual((await menu()).map((i) => [i.label, i.disabled]), [["Send this song", true], ["Send a playlist", true]]);
+    await h.run(() => {
+      useLibrary.setState({ playlists: [{ id: "p1", name: "Mix", tracks: [track] }] });
+      usePlayer.setState({ queue: [track], index: 0 });
+    });
+    const [song, list] = await menu();
+    assert.deepEqual([song.note, song.disabled, list.children.map((c) => c.label)], [track.title, false, ["Mix"]]);
+    await h.run(() => song.action());
+    assert.equal(calls.find(([n]) => n === "socialSendMessage")[1].attachment.kind, "track");
+    await h.run(() => list.children[0].action());
+    assert.equal(calls.find(([n]) => n === "socialCreateSharedPlaylist")[1], "Mix");
+    assert.ok(!h.button("Share now playing") && !h.button("Share a playlist"));
+  } finally {
+    useLibrary.setState({ playlists });
+    usePlayer.setState({ queue: [], index: 0 });
+    useUI.setState({ contextMenu: null });
     await h.close();
   }
 });
