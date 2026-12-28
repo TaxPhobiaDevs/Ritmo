@@ -821,6 +821,11 @@ test("Send to friend and Add friend have the same width", () => {
   assert.equal(width("ShareToFriendModal"), width("AddFriendModal"));
 });
 
+// The dock's scrolling titles measure themselves; jsdom has no layout to measure.
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+globalThis.requestAnimationFrame ??= (fn) => setTimeout(fn, 0);
+globalThis.cancelAnimationFrame ??= clearTimeout;
+
 test("the friends dock never signs in to the server on its own, open or closed", async () => {
   for (const dock of [FriendsDockRail, FriendsDockExpanded]) {
     for (const mode of ["guest", "account"]) {
