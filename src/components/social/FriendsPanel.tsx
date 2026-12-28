@@ -59,7 +59,7 @@ export async function join(code: string): Promise<void> {
   const here = useRoom.getState().view.state?.code;
   const go = async (): Promise<void> => {
     // joinRoom says why it failed.
-    if (here === code || (await joinRoom(code)).ok) useUI.getState().navigate({ name: "room" });
+    if (here === code || (await joinRoom(code)).ok) useUI.getState().openRoom();
   };
   if (here && here !== code) askToJoin(code, () => void go());
   else await go();

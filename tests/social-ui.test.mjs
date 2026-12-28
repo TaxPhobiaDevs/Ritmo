@@ -772,7 +772,7 @@ test("Join on a card only goes to the room you're in, asks from another one, and
     await h.run(() => useRoom.setState(inARoom({ code })));
     await h.press(h.button("Join"));
     assert.equal(calls.filter(([n]) => n === "roomJoin").length, 0);
-    assert.equal(useUI.getState().view.name, "room");
+    assert.equal(useUI.getState().rightPanel, "room");
     await h.run(() => useRoom.setState(inARoom()));
     await h.press(h.button("Join"));
     assert.equal(calls.filter(([n]) => n === "roomJoin").length, 0);

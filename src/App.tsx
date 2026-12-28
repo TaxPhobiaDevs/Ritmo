@@ -406,12 +406,17 @@ export default function App() {
       setMediumRightOpen(true);
     }
   }, [isMedium, rightPanel, viewName, rightRailHiddenInRoom]);
+  // Closed, the drawer goes back to the song: the same button then opens it again on the first press.
+  const closeMediumRight = (): void => {
+    setMediumRightOpen(false);
+    useUI.setState({ rightPanel: "details" });
+  };
   // Escape closes the transient medium slide-over RightRail drawer.
   useEffect(() => {
     if (!isMedium || !mediumRightOpen) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === "Escape") {
-        setMediumRightOpen(false);
+        closeMediumRight();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -709,7 +714,7 @@ export default function App() {
                   <button
                     type="button"
                     aria-label="Close right panel drawer"
-                    onClick={() => setMediumRightOpen(false)}
+                    onClick={closeMediumRight}
                     className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
                   />
                   <div

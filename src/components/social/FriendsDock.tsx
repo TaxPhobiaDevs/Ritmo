@@ -38,6 +38,7 @@ import { useDrag } from "../../lib/dnd";
 import { shortTitle } from "../../lib/format";
 import { playSource } from "../../lib/recs/playback";
 import { shownTrack, usePlayer } from "../../stores/player";
+import { useRoom } from "../../stores/room";
 import { socialBadge, unreadMessages, useSocial } from "../../stores/social";
 import { useUI } from "../../stores/ui";
 import type { ConversationSummary, FriendEntry, FriendPresence } from "../../types";
@@ -632,6 +633,7 @@ export function FriendsDockExpanded() {
   const [tab, setTab] = useState<"friends" | "chats">("friends");
   const [starting, setStarting] = useState(false);
   const dockChatId = useUI((s) => s.dockChatId);
+  const room = useRoom((s) => s.view.state);
   const collapse = () => useUI.getState().closeFriends();
 
   const openConversation = useMemo(
@@ -821,6 +823,12 @@ export function FriendsDockExpanded() {
             ariaLabel="Friends activity or chats"
             fullWidth
           />
+        </div>
+
+        <div className="shrink-0 px-3 pb-2">
+          <Btn variant="subtle" icon={Radio} className="w-full h-9" onClick={() => useUI.getState().openRoom()}>
+            {room ? `Open ${room.title || "your Room"}` : "Start a Room"}
+          </Btn>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3">
