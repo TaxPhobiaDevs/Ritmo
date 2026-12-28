@@ -36,7 +36,6 @@ import type {
   SpotifyStatus,
   Track,
 } from "../types";
-import { mockSocial } from "./preview-social-mock";
 import { isTauriRuntime } from "./tauri-bridge";
 import type { WindowActivity } from "./windowActivity";
 
@@ -519,7 +518,6 @@ export function installDevPreviewBridge(): void {
     versions: { app: "1.5.0-preview" },
   };
   window.ritmo = createDevPreviewApi(platform);
-  mockSocial(window.ritmo);
   installLocalArtPreviewHook();
 }
 
