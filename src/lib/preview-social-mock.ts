@@ -75,6 +75,21 @@ export function mockSocial(api: RitmoApi): void {
     socialOpenDm: async (id: string) => conversations.find((c) => c.peer.userId === id) ?? conversations[0],
     socialGetMessages: async (id: string) => ({ messages: messages(id), hasMore: false }),
   } as Partial<RitmoApi>);
+  if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("room")) {
+    const member = (n: number, name: string) => ({ userId: n ? `u${n}` : "me", name, lastSeenMs: now, perms: 15 });
+    const view = {
+      state: {
+        id: "r", code: "K7M2QP", hostId: "me", hostOnly: false, defaultPerms: 15, maxMembers: 10, title: "Friday night",
+        track: SONGS[0], positionMs: 71_000, anchorMs: now, playing: false, queue: SONGS.slice(1), seq: 1,
+        activity: [{ atMs: now, text: "Marco joined" }], members: [member(0, "Preview"), member(2, "Marco"), member(1, "Giulia")],
+      },
+      me: "me", offsetMs: 0, connectionState: "connected" as const,
+    };
+    Object.assign(api, { roomCurrent: async () => view, roomResync: async () => view, roomUpdate: async () => view, roomStash: async () => undefined });
+    void import("../stores/room").then(({ useRoom }) => {
+      setTimeout(() => useRoom.setState({ view, unreadChatCount: 2 }), 5000);
+    });
+  }
   void import("../stores/player").then(({ usePlayer }) => {
     const seed = (): void => { usePlayer.setState({ queue: SONGS, index: 0, position: 71, playing: false }); };
     if (usePlayer.persist.hasHydrated()) seed();
