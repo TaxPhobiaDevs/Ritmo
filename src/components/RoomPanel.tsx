@@ -471,6 +471,7 @@ function InRoom({ view }: { view: RoomView }) {
 export function RoomPanel({ onClose }: { onClose: () => void }) {
   const signedIn = useSession((s) => s.mode) === "account";
   const view = useRoom((s) => s.view);
+  const unread = useRoom((s) => s.unreadChatCount);
   const expandToView = (): void => {
     useUI.getState().navigate({ name: "room" });
   };
@@ -479,15 +480,20 @@ export function RoomPanel({ onClose }: { onClose: () => void }) {
       <div className="h-14 shrink-0 flex items-center gap-2 px-5 border-b border-[var(--border-subtle)]">
         <h2 className="text-[15px] font-bold tracking-[-0.2px] text-ink-hi">Room</h2>
         <div className="ml-auto flex items-center gap-1">
-          <Tooltip label="Open full Room view" side="bottom">
+          <Tooltip label={unread ? `Full screen, ${unread} unread in the Room's chat` : "Full screen"} side="bottom" className="relative">
             <IconBtn
               icon={Maximize2}
               title="Expand room view"
               suppressNativeTitle
               size="sm"
               onClick={expandToView}
-              className="rounded-full text-ink-faint hover:text-ink-hi"
+              className="rounded-full bg-ink-hi/[0.10] text-ink-hi/85 hover:bg-ink-hi/[0.18] hover:text-ink-hi"
             />
+            {unread > 0 && (
+              <span aria-hidden className="pointer-events-none absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-primary text-on-primary text-[9.5px] font-bold grid place-items-center tabular-nums">
+                {unread > 9 ? "9+" : unread}
+              </span>
+            )}
           </Tooltip>
           <Tooltip label="Close room panel" side="bottom">
             <IconBtn

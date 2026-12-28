@@ -77,7 +77,7 @@ function MoodChips({ moods }: { moods: string[] }) {
   const setQuery = useUI((s) => s.setSearchQuery);
   const navigate = useUI((s) => s.navigate);
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap gap-1.5">
       {moods.map((mood) => (
         <button
           key={mood}
@@ -85,7 +85,7 @@ function MoodChips({ moods }: { moods: string[] }) {
             setQuery(mood);
             navigate({ name: "search" });
           }}
-          className="px-4 py-2 rounded-full bg-ink-hi/[0.05] text-[13px] font-medium text-ink hover:bg-ink-hi/[0.09] hover:text-ink-hi transition-colors duration-150"
+          className="px-2.5 py-1 rounded-full bg-ink-hi/[0.05] text-[11.5px] font-medium text-ink hover:bg-ink-hi/[0.09] hover:text-ink-hi transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
         >
           {mood}
         </button>
@@ -108,7 +108,8 @@ function SectionView({ section }: { section: HomeSection }) {
     return <HomeShelfView shelf={section.shelf} />;
   }
   if (section.layout === "crate" && section.playlists) {
-    return <Crate title={section.title} playlists={section.playlists} className="animate-slide-up" />;
+    // The crate reserves caption height for hovered sleeves; trim the extra gap below it at rest.
+    return <Crate title={section.title} playlists={section.playlists} className="animate-slide-up -mb-5" />;
   }
 
   const body = (() => {
@@ -171,6 +172,13 @@ function SectionView({ section }: { section: HomeSection }) {
   );
 }
 
+function greetingForNow(): string {
+  const h = new Date().getHours();
+  if (h < 12) return "Good morning";
+  if (h < 18) return "Good afternoon";
+  return "Good evening";
+}
+
 export function HomeView() {
   const { sections, profile } = useHomeFeed();
   // The glow at the top of the pane is global (components/CoverGlow): at rest
@@ -179,9 +187,12 @@ export function HomeView() {
 
   return (
     <div className="relative">
-      {/* No greeting: Home opens straight on your music. The heading stays for screen readers. */}
-      <h1 className="sr-only">Home</h1>
-      <div className="relative space-y-10">
+      <header className="mb-5">
+        <h1 className="text-[34px] font-extrabold tracking-[-0.03em] leading-[1.08] text-ink-hi">
+          {greetingForNow()}
+        </h1>
+      </header>
+      <div className="relative space-y-6">
 
         {sections.map((section) => (
           // A press inside a row counts for its kind: the rows you play from rise on your next visit.

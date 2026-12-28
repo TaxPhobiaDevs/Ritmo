@@ -477,7 +477,7 @@ test("each call reaches its function with checked arguments, and its answer is c
   await h.online();
   const profile = { ...person(ME), friendCode: "K7M39P2X", suggestedHandle: null, showOnline: true, shareListening: false, allowRoomInvites: true };
   const card = { shareId: SHARE, name: "Mix", trackCount: 1, totalDurationSec: 200, coverThumbs: [] };
-  const presence = { userId: SAM, status: "listening", track: song(), roomCode: null, roomTitle: null, updatedAtMs: 1000 };
+  const presence = { userId: SAM, status: "listening", idle: false, track: song(), roomCode: null, roomTitle: null, updatedAtMs: 1000 };
   Object.assign(h.server.answers, {
     social_bootstrap: { profile, friends: [{ ...person(), sinceMs: 1 }, { userId: "x" }], incoming: [{ ...person(), createdAtMs: 2 }], outgoing: [], blocked: [person()], roomInvites: [invite, {}] },
     social_update_profile: profile,
@@ -503,6 +503,7 @@ test("each call reaches its function with checked arguments, and its answer is c
     [() => s.blockUser(SAM), "social_block_user", { p_target: SAM }, undefined],
     [() => s.unblockUser(SAM), "social_unblock_user", { p_target: SAM }, undefined],
     [() => s.heartbeat(true, song({ addedBy: { userId: ME } })), "social_heartbeat", { p_online: true, p_track: song() }, undefined],
+    [() => s.heartbeat(true, null, true), "social_heartbeat", { p_online: true, p_track: null, p_idle: true }, undefined],
     [() => s.heartbeat(true, song({ id: "local:1" })), "social_heartbeat", { p_online: true, p_track: null }, undefined],
     [() => s.friendsPresence(), "social_friends_presence", undefined, [presence, presence]],
     [() => s.openDm(SAM), "social_open_dm", { p_friend: SAM }, summary],

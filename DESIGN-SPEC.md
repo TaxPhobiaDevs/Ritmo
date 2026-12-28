@@ -91,7 +91,7 @@ Three columns over a black canvas, fixed bottom player bar.
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-- **Top bar** (56px, `chrome-glass`, no border): back/forward circles 32px;
+- **Top bar** (56px, black `bg-base` like the player bar, no border): back/forward circles 32px;
   centred floating search field max-w-[560px], h-10, rounded-full,
   `bg-white/[0.07]`, search glyph left, clear/capture right; notification bell,
   settings gear, avatar 32px circle right.
@@ -106,8 +106,12 @@ Three columns over a black canvas, fixed bottom player bar.
   artist + heart left; centre shuffle/prev/PLAY(48px white)/next/repeat over
   seek with time labels; right lyrics, queue, canvas toggle, volume, miniplayer,
   fullscreen.
-- **Right panel** (queue or lyrics), `glass-side`, 20px radius, header with
+- **Right panel** (Now Playing, queue or Room), `glass-side`, 20px radius, header with
   tabs + close.
+- **Friends dock** (windows >= 1000px, at the right edge): closed, a 72px column of
+  avatars beside the right panel; open, it takes the panel's place with the song as
+  one row on top, then one list of friends and chats with a status tag each.
+  Rooms is always at its bottom; only the friends scroll.
 
 ---
 

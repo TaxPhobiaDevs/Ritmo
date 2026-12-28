@@ -466,7 +466,7 @@ export function createTauriApi(runtime?: InjectedRuntime): RitmoApi {
     socialRemoveFriend: (userId: string): Promise<void> => sidecar("social:removeFriend", userId),
     socialBlockUser: (userId: string): Promise<void> => sidecar("social:blockUser", userId),
     socialUnblockUser: (userId: string): Promise<void> => sidecar("social:unblockUser", userId),
-    socialHeartbeat: (online: boolean, track: Track | null): Promise<void> => sidecar("social:heartbeat", online, track),
+    socialHeartbeat: (online: boolean, track: Track | null, idle: boolean): Promise<void> => sidecar("social:heartbeat", online, track, idle),
     socialFriendsPresence: (): Promise<FriendPresence[]> => sidecar("social:friendsPresence"),
     socialOpenDm: (friendId: string): Promise<ConversationSummary> => sidecar("social:openDm", friendId),
     socialListConversations: (): Promise<ConversationSummary[]> => sidecar("social:listConversations"),
@@ -483,6 +483,10 @@ export function createTauriApi(runtime?: InjectedRuntime): RitmoApi {
     onSocialEvent: (cb: (event: SocialEvent) => void) => subscribeEvent("social:event", cb),
     socialTakeFriendLink: (): Promise<string | null> => invoke("social_take_friend_link"),
     onFriendLink: (cb: () => void) => subscribeEvent("social:friendLink", () => cb()),
+    notify: (title: string, body: string, chat: string | null): Promise<void> =>
+      isMobilePlatform ? Promise.resolve() : invoke("desktop_notify", { title, body, chat }),
+    onNotificationClick: (cb: (chat: string | null) => void) =>
+      isMobilePlatform ? () => undefined : subscribeEvent("notification:click", cb),
 
     // Discord Rich Presence (native Rust IPC on Desktop; unsupported on iOS/iPadOS)
     discordRpcUpdateConfig: (enabled: boolean): Promise<DiscordRpcStatus> =>

@@ -16,6 +16,7 @@ import { PlaylistPicker } from "./components/PlaylistPicker";
 import { Onboarding } from "./views/OnboardingView";
 import { PlayerBar } from "./components/PlayerBar";
 import { RightRail } from "./components/RightRail";
+import { FriendsDockExpanded, FriendsDockRail } from "./components/social/FriendsDock";
 import { ResizablePanels } from "./components/ResizablePanels";
 import { Sidebar } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
@@ -54,7 +55,7 @@ import { homeVisualActivity, VisualScope } from "./lib/visualScope";
 import { usePlayer } from "./stores/player";
 import { useLibrary } from "./stores/library";
 import { useSettings } from "./stores/settings";
-import { hasBlockingOverlay, useUI } from "./stores/ui";
+import { hasBlockingOverlay, useFriendsShown, useUI } from "./stores/ui";
 import { AlbumView } from "./views/AlbumView";
 import { ArtistView } from "./views/ArtistView";
 import { DownloadsView } from "./views/DownloadsView";
@@ -348,6 +349,7 @@ export default function App() {
   const fullHeight = viewName === "room" || viewName === "social";
   const socialList = useUI((s) => s.view.name === "social" && !s.view.param);
   const rightPanel = useUI((s) => s.rightPanel);
+  const friendsPanel = useFriendsShown();
   const rightRailHiddenInRoom = useUI((s) => s.rightRailHiddenInRoom);
   const viewReloadNonce = useUI((s) => s.viewReloadNonce);
   const pendingScroll = useUI((s) => s.pendingScroll);
@@ -360,7 +362,11 @@ export default function App() {
   const viewScrollRef = useRef<HTMLDivElement | null>(null);
   const session = useSession();
   const panelDrop = usePanelDrop();
-  const { isCompact, isMedium } = useViewport();
+  const { isCompact, isMedium, isExpanded } = useViewport();
+  // Friends live in the dock there: whatever leads to their page (a link, Back, a window made wider) opens the dock.
+  useLayoutEffect(() => {
+    if (isExpanded && viewName === "social") useUI.getState().socialToDock();
+  }, [isExpanded, viewName]);
   useTouchContextMenu(isTouch || isMobile);
 
   const [mediumSidebarOpen, setMediumSidebarOpen] = useState(false);
@@ -404,12 +410,17 @@ export default function App() {
       setMediumRightOpen(true);
     }
   }, [isMedium, rightPanel, viewName, rightRailHiddenInRoom]);
+  // Closed, the drawer goes back to the song: the same button then opens it again on the first press.
+  const closeMediumRight = (): void => {
+    setMediumRightOpen(false);
+    useUI.setState({ rightPanel: "details" });
+  };
   // Escape closes the transient medium slide-over RightRail drawer.
   useEffect(() => {
     if (!isMedium || !mediumRightOpen) return;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === "Escape") {
-        setMediumRightOpen(false);
+        closeMediumRight();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -707,7 +718,7 @@ export default function App() {
                   <button
                     type="button"
                     aria-label="Close right panel drawer"
-                    onClick={() => setMediumRightOpen(false)}
+                    onClick={closeMediumRight}
                     className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
                   />
                   <div
@@ -728,11 +739,13 @@ export default function App() {
         ) : (
           <>
             <TopBar />
-            {/* Three-pane shell: sidebar · content · right rail, over a black canvas.
+            {/* Desktop shell: sidebar · content · right panel (Now Playing, or expanded Friends with compact Now Playing) · slim Friends Dock.
                 The 8px gaps are draggable, and Your Library folds to a rail of covers; 4px strip above the play bar. */}
             <ResizablePanels
-              library={(rail) => <Sidebar rail={rail} />}
-              nowPlaying={<RightRail />}
+              library={(rail) => <Sidebar rail={rail} hasFriendsDock />}
+              nowPlaying={friendsPanel ? <FriendsDockExpanded /> : <RightRail />}
+              friendsDock={friendsPanel ? undefined : <FriendsDockRail />}
+              rightPanelLabel={friendsPanel ? "Friends" : "Now Playing"}
               hideNowPlaying={viewName === "room" && rightRailHiddenInRoom}
             >
               {mainPane}

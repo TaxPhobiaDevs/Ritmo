@@ -15,15 +15,19 @@ import { joinRoom } from "./rooms";
 import { useSession } from "./session";
 import { cleanMessageBody, socialTrack } from "./socialValidation";
 import { ipcMessage } from "./spotify";
-import { visibleActivity } from "./visualActivity";
+import { isExpandedViewport } from "./viewport";
+import { visibleActivity, visualActivity } from "./visualActivity";
 import { usePlayer } from "../stores/player";
+import { usePanelLayout } from "../stores/panelLayout";
 import { useRoom } from "../stores/room";
 import { applyMessageEvent, applyRead, initialSocial, mergePage, messagePreview, upsertMessage, useSocial, type SocialState } from "../stores/social";
-import { useUI, type ShareDraft, type View } from "../stores/ui";
+import { friendsShown, useUI, type ShareDraft, type View } from "../stores/ui";
 import type { ChatMessage, RoomFriendInvite, SocialAttachment, SocialConnectionState, SocialEvent } from "../types";
 
 const PRESENCE_EVERY_MS = 45_000;
 const HEARTBEAT_EVERY_MS = 60_000;
+/** This long without touching Ritmo, and nothing playing, is idle. */
+const IDLE_AFTER_MS = 10 * 60_000;
 const SONG_SETTLES_MS = 3_000;
 /** The other side says it again every 3 s while typing. */
 const TYPING_LASTS_MS = 5_000;
@@ -170,8 +174,20 @@ async function peopleChanged(): Promise<void> {
   const at = generation;
   const who = (): string => [social().friends, social().blocked].map((l) => l.map((p) => p.userId).sort().join()).join("|");
   const before = who();
+  const { ready, incoming } = social();
   await readPeople();
+  if (at === generation && ready) {
+    for (const p of social().incoming) {
+      if (!incoming.some((i) => i.userId === p.userId)) notify(p.displayName, "Wants to be your friend");
+    }
+  }
   if (at === generation && who() !== before) void readChats();
+}
+
+/** Tells the computer, unless this is the window in use: there it's on screen already. */
+function notify(title: string, body: string, chat: string | null = null): void {
+  if (visualActivity.getSnapshot()) return;
+  void requireBridge().notify(title, body, chat).catch(() => undefined);
 }
 
 /* ---------------- the connection ---------------- */
@@ -267,12 +283,21 @@ export function watchPresence(): () => void {
 
 let heartbeatTimer = 0;
 let songTimer = 0;
+let lastInput = Date.now();
+let saidIdle = false;
 
 function beat(): void {
   const { queue, index, playing } = usePlayer.getState();
   // Null for a song of this computer's.
   const track = playing && social().profile?.shareListening ? socialTrack(queue[index]) : null;
-  void inBackground(() => requireBridge().socialHeartbeat(true, track), () => ({}));
+  saidIdle = !playing && Date.now() - lastInput >= IDLE_AFTER_MS;
+  void inBackground(() => requireBridge().socialHeartbeat(true, track, saidIdle), () => ({}));
+}
+
+/** The person is there: friends hear at once that they're back. */
+function touched(): void {
+  lastInput = Date.now();
+  if (saidIdle && heartbeatTimer) beat();
 }
 
 /** Also with the window hidden: listening in the background is still listening. */
@@ -288,6 +313,7 @@ function updateHeartbeat(): void {
 }
 
 function songChanged(): void {
+  lastInput = Date.now(); // also from the media keys, with the window untouched
   if (!heartbeatTimer) return;
   window.clearTimeout(songTimer);
   songTimer = window.setTimeout(beat, SONG_SETTLES_MS);
@@ -297,8 +323,11 @@ function songChanged(): void {
 
 const conversationIn = (view: { name: string; param?: string }): string | null => (view.name === "social" && view.param) || null;
 
-/** The chat that is open, or null. */
-export const activeConversationId = (): string | null => conversationIn(useUI.getState().view);
+/** The chat that is open, on the Social page or in the desktop shell's friends panel, or null. */
+export const activeConversationId = (): string | null => {
+  const { view, dockChatId } = useUI.getState();
+  return conversationIn(view) ?? (dockChatId && friendsShown() && isExpandedViewport() ? dockChatId : null);
+};
 
 /** The chat whose end is on screen (setThreadAtEnd). */
 let atEndOf: string | null = null;
@@ -360,10 +389,15 @@ function stopTyping(conversationId?: string): void {
 /** Opens the chat with a friend, making it the first time. */
 export async function openChat(friendId: string): Promise<void> {
   const conversationId = await chatWith(friendId, (err) => toast(err, "Couldn't open the chat"));
-  if (!conversationId) return;
+  if (conversationId) showChat(conversationId);
+}
+
+/** Shows a chat beside the page in the desktop shell; on the Social page when that is open, or there is no room beside. */
+export function showChat(conversationId: string): void {
   const ui = useUI.getState();
+  if (ui.view.name !== "social" && isExpandedViewport()) ui.setDockChatId(conversationId);
   // From one open chat to another is not a step of history.
-  (conversationIn(ui.view) ? ui.replaceView : ui.navigate)({ name: "social", param: conversationId });
+  else (conversationIn(ui.view) ? ui.replaceView : ui.navigate)({ name: "social", param: conversationId });
 }
 
 /** Null when it can't be opened, or the account changed meanwhile. */
@@ -604,6 +638,10 @@ function received(e: SocialEvent): void {
       const known = social().conversations.some((c) => c.id === conversationId);
       for (const page of loadingPages) if (page.conversationId === conversationId) page.said.push(e.message);
       store.setState((s) => applyMessageEvent(s, e, myId(), isReading(conversationId)));
+      if (e.change === "new" && senderId !== myId()) {
+        const from = social().friends.find((f) => f.userId === senderId);
+        notify(from?.displayName ?? "New message", messagePreview(e.message), conversationId);
+      }
       if (e.change === "new" && senderId !== myId()) stopTyping(conversationId);
       markReadIfReading();
       // A deleted one may have been unread.
@@ -621,11 +659,16 @@ function received(e: SocialEvent): void {
       // A new invite from the same person to the same room takes the place of the one before.
       const others = social().roomInvites.filter((i) => i.roomCode !== invite.roomCode || i.inviter.userId !== invite.inviter.userId);
       store.setState({ roomInvites: [invite, ...others] });
+      notify(invite.inviter.displayName, `Invites you to ${invite.roomTitle || "their Room"}`);
       readPeople.stale();
       return;
     }
     case "state_changed":
       void peopleChanged();
+      return;
+    case "presence_changed":
+      // An answer already on its way may be from before this.
+      if (presenceWanted()) void Promise.resolve(presenceAsked).then(readPresence);
       return;
     case "typing":
       store.setState((s) => ({ typing: { ...s.typing, [e.conversationId]: Date.now() + TYPING_LASTS_MS } }));
@@ -659,7 +702,7 @@ export function listenForSocial(): () => void {
     account = now;
     forget();
     // The chat and the windows that were open are the previous account's.
-    useUI.setState({ shareDraft: null, addFriend: null });
+    useUI.setState({ shareDraft: null, addFriend: null, dockChatId: null });
     if (activeConversationId()) useUI.getState().replaceView({ name: "social" });
     if (leaving) {
       const keep = (e: { view: View }): boolean => e.view.name !== "social" || !e.view.param;
@@ -669,6 +712,13 @@ export function listenForSocial(): () => void {
     if (mode !== "account") return;
     resumeSocial();
     void takeFriendLink();
+  };
+  let open = activeConversationId();
+  const followOpenChat = (): void => {
+    // On the Social page the chat is the page's: only one is open at a time.
+    if (useUI.getState().view.name === "social" && useUI.getState().dockChatId) useUI.setState({ dockChatId: null });
+    const now = activeConversationId();
+    if (now !== open) watchTyping((open = now));
   };
   const stops = [
     store.subscribe((s, prev) => {
@@ -687,10 +737,8 @@ export function listenForSocial(): () => void {
       // Joining signed this account in to the server: friends can connect now, still without creating one.
       if (code && social().connection === "offline") resumeSocial();
     }),
-    useUI.subscribe((ui, prev) => {
-      const open = conversationIn(ui.view);
-      if (open !== conversationIn(prev.view)) watchTyping(open);
-    }),
+    useUI.subscribe(followOpenChat),
+    usePanelLayout.subscribe(followOpenChat),
     visibleActivity.subscribe(() => {
       updatePresence();
       markReadIfReading();
@@ -698,7 +746,16 @@ export function listenForSocial(): () => void {
     }),
     bridge.onSocialEvent(received),
     bridge.onFriendLink(() => void takeFriendLink()),
+    bridge.onNotificationClick((chat) => {
+      if (chat && social().conversations.some((c) => c.id === chat)) showChat(chat);
+      else if (isExpandedViewport()) useUI.getState().openFriends();
+      else useUI.getState().navigate({ name: "social" });
+    }),
     () => window.removeEventListener("online", resumeSocial),
+    ...(["pointermove", "pointerdown", "keydown", "wheel"] as const).map((type) => {
+      window.addEventListener(type, touched, { capture: true, passive: true });
+      return () => window.removeEventListener(type, touched, { capture: true });
+    }),
   ];
   window.addEventListener("online", resumeSocial);
   followAccount();

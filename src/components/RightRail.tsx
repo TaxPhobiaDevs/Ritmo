@@ -592,7 +592,7 @@ function DetailsBody() {
 }
 
 /** The song the panel offers before anything has played: the same for everyone, every time (the user's pick). */
-const START_SONG: Track = {
+export const START_SONG: Track = {
   id: "Kr4EQDVETuA",
   title: "Billie Jean",
   artist: "Michael Jackson",
@@ -760,7 +760,7 @@ export function RightRail() {
       className={`min-w-0 min-h-0 flex-1 h-full flex flex-col glass-pill rounded-2xl overflow-hidden${glassDrawn ? " glass-drawn" : ""}`}
       aria-label="Now playing panel"
     >
-      <GlassBackdrop recipe="pill" />
+      <GlassBackdrop />
       {effectiveMode === "queue" ? <QueuePanel onClose={closeQueue} /> : effectiveMode === "room" ? <RoomPanel onClose={closeQueue} /> : <DetailsBody />}
     </aside>
   );

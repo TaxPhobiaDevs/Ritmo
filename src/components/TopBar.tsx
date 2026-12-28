@@ -7,8 +7,7 @@
  *  - Right: notifications, settings, and a round user avatar that opens the
  *    settings dropdown.
  *
- * The bar itself is `chrome-glass` (rgba(0,0,0,0.72) + blur(24) saturate(140%),
- * per index.css) — the same recipe the mobile status bar uses.
+ * The bar itself is the window's black, like the player bar.
  */
 import { useEffect, useRef, useState } from "react";
 import {
@@ -50,7 +49,6 @@ import { StreakChip } from "./Streak";
 import { useUpdates } from "../lib/updates";
 import brandLogo from "../assets/brand/ritmo-logo.svg";
 import brandText from "../assets/brand/ritmo-Text.svg";
-import { GlassBackdrop, useGlassDrawn } from "./GlassBackdrop";
 import { SoftShadow } from "./SoftShadow";
 
 /** A recent search as the rich row it was picked from: it plays or opens the same way, and moves back to the top. */
@@ -60,7 +58,7 @@ const asSuggestion = (r: RecentItem): SearchSuggestion =>
     : { text: r.title, thumb: r.thumb, id: r.id, kind: r.kind, browse: { browseId: r.id, title: r.title, subtitle: r.subtitle, thumb: r.thumb, type: r.kind } };
 
 /** Brand mark + wordmark composed inline so the spacing follows the bar height.
-    Both SVGs are pure white — they sit directly on the dark `chrome-glass` bar.
+    Both SVGs are pure white — they sit directly on the black bar.
     Imported as assets so Vite hashes them and rewrites the URL relative to the
     bundle (base: "./"), which is what makes them resolve under file:// in the
     packaged app — a string like "/brand/x.svg" only works on the dev server. */
@@ -206,7 +204,6 @@ export function TopBar({
   sidebarOpen?: boolean;
 } = {}) {
   const { isCompact, isMedium, isCompactLandscape } = useViewport();
-  const glassDrawn = useGlassDrawn();
   const query = useUI((s) => s.searchQuery);
   const setQuery = useUI((s) => s.setSearchQuery);
   const view = useUI((s) => s.view);
@@ -591,11 +588,11 @@ export function TopBar({
        the 12px breathing strip under it (App's shell no longer adds one),
        so its content centres in the full 68px — equal space above and below. */
     <div
-      className={`app-drag relative shrink-0 flex items-center gap-3 chrome-glass pl-3 ${
+      className={`app-drag relative shrink-0 flex items-center gap-3 bg-base pl-3 ${
         isMobile ? "" : "h-[68px]"
       } ${
         (fieldFocused && suggestOpen && suggests.length > 0) || historyOpen ? "z-dropdown" : "z-chrome"
-      }${glassDrawn ? " glass-drawn" : ""}`}
+      }`}
       style={
         isMobile
           ? {
@@ -607,7 +604,6 @@ export function TopBar({
           : undefined
       }
     >
-      <GlassBackdrop recipe="chrome" />
       {/* Left cluster — brand flush to the edge, then a hairline divider so the
           logo reads as separate from the history + refresh controls (Spotify's
           top-bar model: 32px circular buttons, 16px glyphs). */}

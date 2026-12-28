@@ -378,6 +378,8 @@ function createDevPreviewApi(platform: string): RitmoApi {
 
     // Friends & chat: always offline and empty here.
     socialConnect: async () => "offline" as const,
+    notify: async () => undefined,
+    onNotificationClick: () => () => undefined,
     socialWatchTyping: async () => undefined,
     socialSendTyping: async () => undefined,
     socialBootstrap: async () => ({

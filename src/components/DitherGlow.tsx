@@ -138,7 +138,7 @@ export function DitherGlow({
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState(() => !ditherGlowSupported());
-  const [place, setPlace] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [place, setPlace] = useState<Pick<CSSProperties, "left" | "top" | "width" | "height"> | null>(null);
   const key = JSON.stringify(spec);
 
   useEffect(() => {
@@ -226,7 +226,9 @@ export function DitherGlow({
         c.width = out.bitmap.width;
         c.height = out.bitmap.height;
         cx.transferFromImageBitmap(out.bitmap);
-        setPlace({ x: out.x + shiftX, y: out.y + shiftY, width: out.width, height: out.height });
+        // A cover waits for a resize to settle (`soon`): until then what's drawn stretches with its box.
+        const of = (v: number, whole: number): number | string => (spec.src && !coverAt ? `${(v / whole) * 100}%` : v);
+        setPlace({ left: of(out.x + shiftX, width), top: of(out.y + shiftY, height), width: of(out.width, width), height: of(out.height, height) });
         drawn = sig;
       } catch {
         if (live) setFailed(true);
@@ -286,10 +288,11 @@ export function DitherGlow({
         style={{
           position: "absolute",
           pointerEvents: "none",
-          left: place?.x ?? 0,
-          top: place?.y ?? 0,
-          width: place?.width ?? 0,
-          height: place?.height ?? 0,
+          left: 0,
+          top: 0,
+          width: 0,
+          height: 0,
+          ...place,
           visibility: place ? "visible" : "hidden",
         }}
       />

@@ -18,6 +18,7 @@ import {
   Lock,
   LogOut,
   MessageCircle,
+  Minimize2,
   MoreHorizontal,
   Music2,
   PanelRight,
@@ -32,6 +33,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
+import { useViewport } from "../lib/viewport";
 import {
   Artwork,
   Badge,
@@ -966,6 +968,8 @@ function ActiveRoomView({ view }: { view: RoomViewData }) {
               </Tooltip>
             )}
 
+            <ShrinkRoom />
+
             <Tooltip label={rightRailHiddenInRoom ? "Show song details panel" : "Hide song details panel"}>
               <IconBtn
                 icon={PanelRight}
@@ -1202,7 +1206,32 @@ function ActiveRoomView({ view }: { view: RoomViewData }) {
   );
 }
 
+/** Back to the small Room panel; phones have none. */
+function ShrinkRoom() {
+  if (useViewport().isCompact) return null;
+  return (
+    <Tooltip label="Shrink to the side panel">
+      <IconBtn
+        icon={Minimize2}
+        title="Shrink to the side panel"
+        suppressNativeTitle
+        size="sm"
+        onClick={() => useUI.getState().toggleRoom()}
+        className="rounded-xl bg-ink-hi/[0.06] text-ink-hi/80 hover:text-ink-hi hover:bg-ink-hi/[0.12]"
+      />
+    </Tooltip>
+  );
+}
+
 export function RoomView() {
   const view = useRoom((s) => s.view);
-  return view.state ? <ActiveRoomView view={view} /> : <RoomLobby />;
+  if (view.state) return <ActiveRoomView view={view} />;
+  return (
+    <div className="relative h-full min-h-0">
+      <RoomLobby />
+      <div className="absolute top-4 right-4 z-10">
+        <ShrinkRoom />
+      </div>
+    </div>
+  );
 }

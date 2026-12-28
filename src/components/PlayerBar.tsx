@@ -322,6 +322,8 @@ export function PlayerBar({
   const toggleLyrics = useUI((s) => s.toggleLyrics);
   const toggleQueue = useUI((s) => s.toggleQueue);
   const toggleRoom = useUI((s) => s.toggleRoom);
+  const openRoom = useUI((s) => s.openRoom);
+  const unreadRoomChat = useRoom((s) => s.unreadChatCount);
   const viewName = useUI((s) => s.view.name);
   const roomView = useRoom((s) => s.view);
   const sittingOut = useRoom((s) => s.sittingOut);
@@ -571,10 +573,13 @@ export function PlayerBar({
             </button>
           )}
           {/* In a room: monochrome-first live pill with 6px semantic dot. */}
-          {roomCode && (
+          {isMedium && roomCode && (
             <button
               type="button"
-              onClick={() => useUI.getState().navigate({ name: "room" })}
+              onClick={() => {
+                openRoom();
+                if (isMedium && onOpenRightDrawer) onOpenRightDrawer();
+              }}
               title={`Open Room ${roomCode}`}
               className={`mr-1 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11.5px] font-semibold transition-colors border ${
                 viewName === "room"
@@ -586,22 +591,28 @@ export function PlayerBar({
               <span className="tabular-nums">{roomCount}</span>
             </button>
           )}
-          <BarButton
+          {/* Wider windows have it in the friends dock. */}
+          {isMedium && <BarButton
             onClick={() => {
               toggleRoom();
               if (isMedium && onOpenRightDrawer) onOpenRightDrawer();
             }}
             title={
               viewName === "room"
-                ? "Viewing Room"
+                ? "Shrink the Room to the side panel"
                 : roomCode
-                  ? `Toggle Room ${roomCode} panel`
-                  : "Room"
+                  ? `Toggle Room ${roomCode} panel${unreadRoomChat ? `, ${unreadRoomChat} unread` : ""}`
+                  : "Listen together in a Room"
             }
             active={viewName !== "room" && rightPanel === "room"}
           >
             <Users size={16} strokeWidth={2} />
-          </BarButton>
+            {unreadRoomChat > 0 && viewName !== "room" && (
+              <span aria-hidden className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-primary text-on-primary text-[9.5px] font-bold grid place-items-center tabular-nums">
+                {unreadRoomChat > 9 ? "9+" : unreadRoomChat}
+              </span>
+            )}
+          </BarButton>}
           {!hideVolumeBar && !isMobile && !isMedium && <VolumeControl VolIcon={VolIcon} />}
           {isMobile && (
             <BarButton

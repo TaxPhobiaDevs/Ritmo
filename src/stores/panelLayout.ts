@@ -8,8 +8,11 @@ interface PanelLayoutState {
   widths: PanelWidths;
   /** Your Library folded to its rail of covers; its list width is kept for when it opens. */
   libraryFolded: boolean;
+  /** The friends dock opened into its panel (stores/ui friendsShown says when it is on screen). */
+  friendsOpen: boolean;
   setWidths(widths: PanelWidths): void;
   setLibraryFolded(folded: boolean): void;
+  setFriendsOpen(open: boolean): void;
   resetWidths(): void;
 }
 
@@ -18,6 +21,7 @@ export const usePanelLayout = create<PanelLayoutState>()(
     (set, get) => ({
       widths: { ...DEFAULT_PANEL_WIDTHS },
       libraryFolded: false,
+      friendsOpen: false,
       setWidths(widths) {
         const next = readPanelWidths(widths);
         const previous = get().widths;
@@ -26,6 +30,9 @@ export const usePanelLayout = create<PanelLayoutState>()(
       },
       setLibraryFolded(folded) {
         if (get().libraryFolded !== folded) set({ libraryFolded: folded });
+      },
+      setFriendsOpen(friendsOpen) {
+        if (get().friendsOpen !== friendsOpen) set({ friendsOpen });
       },
       resetWidths() {
         get().setWidths(DEFAULT_PANEL_WIDTHS);
@@ -36,10 +43,15 @@ export const usePanelLayout = create<PanelLayoutState>()(
       name: "panel-layout",
       // Pointer moves stay responsive without writing to disk on every frame.
       storage: coalescedStorage,
-      partialize: ({ widths, libraryFolded }) => ({ widths, libraryFolded }),
+      partialize: ({ widths, libraryFolded, friendsOpen }) => ({ widths, libraryFolded, friendsOpen }),
       merge: (saved, current) => {
-        const value = saved as { widths?: unknown; libraryFolded?: unknown } | null;
-        return { ...current, widths: readPanelWidths(value?.widths), libraryFolded: value?.libraryFolded === true };
+        const value = saved as { widths?: unknown; libraryFolded?: unknown; friendsOpen?: unknown } | null;
+        return {
+          ...current,
+          widths: readPanelWidths(value?.widths),
+          libraryFolded: value?.libraryFolded === true,
+          friendsOpen: value?.friendsOpen === true,
+        };
       },
     }
   )

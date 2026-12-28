@@ -214,7 +214,7 @@ RITMO_DISCORD_CLIENT_ID=your-18-digit-discord-app-id
 > **Important:** `RITMO_SUPABASE_URL` must be the base project URL (`https://<project-ref>.supabase.co`) **without** `/rest/v1`.
 
 #### Supabase setup for Rooms
-1. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql) followed by the migrations in [`supabase/migrations/`](supabase/migrations/) in order (`0001` through `0011-friends-and-chat.sql`).
+1. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql) followed by the migrations in [`supabase/migrations/`](supabase/migrations/) in order (`0001` through `0013-idle-presence.sql`).
 2. If **"Grant API access to new tables automatically"** is disabled on your project, also run:
    ```sql
    GRANT USAGE ON SCHEMA public TO anon, authenticated;

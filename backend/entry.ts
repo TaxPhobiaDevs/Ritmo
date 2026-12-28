@@ -980,7 +980,7 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
     case "social:unblockUser":
       return social.unblockUser(params[0] as never);
     case "social:heartbeat":
-      return social.heartbeat(params[0] as never, params[1] as never);
+      return social.heartbeat(params[0] as never, params[1] as never, params[2] === true);
     case "social:friendsPresence":
       return social.friendsPresence();
     case "social:openDm":

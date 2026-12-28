@@ -21,10 +21,8 @@ import {
   Pin,
   PinOff,
   User,
-  Users,
 } from "lucide-react";
 import { isPinned, useLibrary, type PinnedSingleKey, type Playlist } from "../stores/library";
-import { useRoom } from "../stores/room";
 import { socialBadge, useSocial } from "../stores/social";
 import { useSettings } from "../stores/settings";
 import { usePanelLayout } from "../stores/panelLayout";
@@ -82,10 +80,12 @@ interface Entry {
 /** `rail`: folded to a column of covers (drag the divider in, or press Enter on it). */
 function LibraryPill({
   rail,
+  hasFriendsDock = false,
   onOpenLibrary,
   onToggleCollapse,
 }: {
   rail: boolean;
+  hasFriendsDock?: boolean;
   onOpenLibrary?: () => void;
   onToggleCollapse?: () => void;
 }) {
@@ -104,23 +104,9 @@ function LibraryPill({
   const openDialog = useUI((s) => s.openDialog);
   const openContextMenu = useUI((s) => s.openContextMenu);
   const playingFrom = usePlayer(playingFromRow);
-  const roomView = useRoom((s) => s.view);
-  const roomSittingOut = useRoom((s) => s.sittingOut);
-  const unreadRoomChat = useRoom((s) => s.unreadChatCount);
-  const roomState = roomView.state;
-  const roomOpen = view.name === "room";
   const friendsOpen = view.name === "social";
   const friendsBadge = useSocial(socialBadge);
   const friendsBadgeText = friendsBadge > 99 ? "99+" : friendsBadge;
-  const roomDotClass =
-    roomView.connectionState === "offline"
-      ? "bg-status-danger"
-      : roomView.connectionState === "reconnecting" || roomView.connectionState === "connecting" || roomSittingOut
-        ? "bg-status-warn"
-        : "bg-status-live";
-  const roomTip = roomState
-    ? `${roomState.title || `Room ${roomState.code}`} · ${roomState.members.length} listening${roomSittingOut ? " · Sitting out" : ""}`
-    : "Listen together in a Room";
 
   const libraryOrder = useLibrary((s) => s.libraryOrder);
   /** the scrolling list, and the rows inside it that a drag reorders */
@@ -812,7 +798,7 @@ function LibraryPill({
         }
       }}
     >
-      <GlassBackdrop recipe="pill" />
+      <GlassBackdrop />
       {/* The whole-panel glow while a playlist/artist hovers over the panel. */}
       {libHover && (
         <div
@@ -859,43 +845,26 @@ function LibraryPill({
             </button>
           )}
           <CreateMenu />
-          <Tooltip label="Friends" side="right">
-            <button
-              type="button"
-              aria-current={friendsOpen ? "page" : undefined}
-              aria-label={friendsBadge ? `Friends, ${friendsBadge} new` : "Friends"}
-              onClick={() => navigate({ name: "social" })}
-              className={`relative grid place-items-center w-12 h-12 mt-1 rounded-xl transition-colors ${
-                friendsOpen ? "bg-ink-hi/[0.10] text-ink-hi" : "text-ink-hi/75 hover:text-ink-hi hover:bg-ink-hi/[0.06]"
-              }`}
-            >
-              <MessageCircle className="w-5 h-5" />
-              {friendsBadge > 0 && (
-                <span aria-hidden className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums">
-                  {friendsBadgeText}
-                </span>
-              )}
-            </button>
-          </Tooltip>
-          <Tooltip label={roomTip} side="right">
-            <button
-              type="button"
-              aria-current={roomOpen ? "page" : undefined}
-              aria-label="Rooms"
-              onClick={() => navigate({ name: "room" })}
-              className={`relative grid place-items-center w-12 h-12 mt-1 rounded-xl transition-colors ${
-                roomOpen ? "bg-ink-hi/[0.10] text-ink-hi" : "text-ink-hi/75 hover:text-ink-hi hover:bg-ink-hi/[0.06]"
-              }`}
-            >
-              <Users className="w-5 h-5" />
-              {roomState && (
-                <span
-                  aria-hidden
-                  className={`absolute top-2 right-2 w-2 h-2 rounded-full ring-2 ring-canvas ${roomDotClass}`}
-                />
-              )}
-            </button>
-          </Tooltip>
+          {!hasFriendsDock && (
+            <Tooltip label="Friends" side="right">
+              <button
+                type="button"
+                aria-current={friendsOpen ? "page" : undefined}
+                aria-label={friendsBadge ? `Friends, ${friendsBadge} new` : "Friends"}
+                onClick={() => navigate({ name: "social" })}
+                className={`relative grid place-items-center w-12 h-12 mt-1 rounded-xl transition-colors ${
+                  friendsOpen ? "bg-ink-hi/[0.10] text-ink-hi" : "text-ink-hi/75 hover:text-ink-hi hover:bg-ink-hi/[0.06]"
+                }`}
+              >
+                <MessageCircle className="w-5 h-5" />
+                {friendsBadge > 0 && (
+                  <span aria-hidden className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums">
+                    {friendsBadgeText}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
+          )}
         </div>
       ) : (
         <>
@@ -926,61 +895,29 @@ function LibraryPill({
             </div>
           </div>
 
-          <div className="px-2 pb-2 mb-1 border-b border-[var(--border-subtle)]">
-            <button
-              type="button"
-              aria-current={friendsOpen ? "page" : undefined}
-              onClick={() => navigate({ name: "social" })}
-              className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-left transition-colors ${
-                friendsOpen ? "bg-ink-hi/[0.09] text-ink-hi" : "text-ink-hi/85 hover:bg-ink-hi/[0.05] hover:text-ink-hi"
-              }`}
-            >
-              <span className="w-9 h-9 rounded-lg grid place-items-center shrink-0 bg-ink-hi/[0.06] border border-[var(--border-subtle)] text-ink-hi/80">
-                <MessageCircle className="w-4 h-4" />
-              </span>
-              <span className="min-w-0 flex-1 text-[13.5px] font-semibold leading-tight truncate">Friends</span>
-              {friendsBadge > 0 && (
-                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums shrink-0">
-                  {friendsBadgeText}
-                  <span className="sr-only"> new</span>
-                </span>
-              )}
-            </button>
-            <Tooltip label={roomTip} side="right" className="flex w-full">
+          {!hasFriendsDock && (
+            <div className="px-2 pb-2 mb-1 border-b border-[var(--border-subtle)]">
               <button
                 type="button"
-                aria-current={roomOpen ? "page" : undefined}
-                onClick={() => navigate({ name: "room" })}
+                aria-current={friendsOpen ? "page" : undefined}
+                onClick={() => navigate({ name: "social" })}
                 className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-left transition-colors ${
-                  roomOpen ? "bg-ink-hi/[0.09] text-ink-hi" : "text-ink-hi/85 hover:bg-ink-hi/[0.05] hover:text-ink-hi"
+                  friendsOpen ? "bg-ink-hi/[0.09] text-ink-hi" : "text-ink-hi/85 hover:bg-ink-hi/[0.05] hover:text-ink-hi"
                 }`}
               >
                 <span className="w-9 h-9 rounded-lg grid place-items-center shrink-0 bg-ink-hi/[0.06] border border-[var(--border-subtle)] text-ink-hi/80">
-                  <Users className="w-4 h-4" />
+                  <MessageCircle className="w-4 h-4" />
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[13.5px] font-semibold leading-tight truncate">Rooms</span>
-                  <span className="block text-[11.5px] text-ink-faint leading-tight truncate mt-0.5">
-                    {roomState
-                      ? roomSittingOut
-                        ? `Sitting out · ${roomState.title || roomState.code}`
-                        : `${roomState.title || roomState.code} · ${roomState.members.length} listening`
-                      : "Listen together"}
-                  </span>
-                </span>
-                {roomState && unreadRoomChat > 0 && !roomOpen ? (
+                <span className="min-w-0 flex-1 text-[13.5px] font-semibold leading-tight truncate">Friends</span>
+                {friendsBadge > 0 && (
                   <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums shrink-0">
-                    {unreadRoomChat > 9 ? "9+" : unreadRoomChat}
+                    {friendsBadgeText}
+                    <span className="sr-only"> new</span>
                   </span>
-                ) : roomState ? (
-                  <span
-                    aria-label="Live in a room"
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${roomDotClass}`}
-                  />
-                ) : null}
+                )}
               </button>
-            </Tooltip>
-          </div>
+            </div>
+          )}
         </>
       )}
 
@@ -1021,16 +958,23 @@ function LibraryPill({
 
 export function Sidebar({
   rail = false,
+  hasFriendsDock = false,
   onOpenLibrary,
   onToggleCollapse,
 }: {
   rail?: boolean;
+  hasFriendsDock?: boolean;
   onOpenLibrary?: () => void;
   onToggleCollapse?: () => void;
 }) {
   return (
     <aside id="library-panel" className="min-w-0 flex-1 h-full flex flex-col min-h-0">
-      <LibraryPill rail={rail} onOpenLibrary={onOpenLibrary} onToggleCollapse={onToggleCollapse} />
+      <LibraryPill
+        rail={rail}
+        hasFriendsDock={hasFriendsDock}
+        onOpenLibrary={onOpenLibrary}
+        onToggleCollapse={onToggleCollapse}
+      />
     </aside>
   );
 }

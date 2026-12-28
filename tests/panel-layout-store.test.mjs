@@ -42,7 +42,7 @@ test("drag updates are coalesced and the latest widths flush on close and restor
     assert.equal(h.writes.length, 0, "pointer moves do not write every frame");
     h.flush();
     assert.equal(h.writes.length, 1);
-    assert.deepEqual(h.saved(), { state: { widths: { library: 450, nowPlaying: 360 }, libraryFolded: false }, version: 0 });
+    assert.deepEqual(h.saved(), { state: { widths: { library: 450, nowPlaying: 360 }, libraryFolded: false, friendsOpen: false }, version: 0 });
     const reopened = await load(h.saved());
     assert.deepEqual(reopened.store.getState().widths, { library: 450, nowPlaying: 360 });
   } finally { h.flush(); }
@@ -78,10 +78,28 @@ test("a folded library stays folded after a restart, damaged values read as open
     assert.deepEqual(h.store.getState().widths, { library: 400, nowPlaying: 360 }, "folding keeps the list's width");
     h.store.getState().resetWidths();
     h.flush();
-    assert.deepEqual(h.saved().state, { widths: { library: 328, nowPlaying: 328 }, libraryFolded: false });
+    assert.deepEqual(h.saved().state, { widths: { library: 328, nowPlaying: 328 }, libraryFolded: false, friendsOpen: false });
   } finally { h.flush(); }
   for (const damaged of ["yes", 1, null]) {
     const d = await load({ state: { widths: { library: 400, nowPlaying: 360 }, libraryFolded: damaged }, version: 0 });
     try { assert.equal(d.store.getState().libraryFolded, false); } finally { d.flush(); }
+  }
+});
+
+test("the friends panel comes back as it was left; damaged values read as closed", async () => {
+  const h = await load({ state: { widths: { library: 400, nowPlaying: 360 } }, version: 0 });
+  try {
+    assert.equal(h.store.getState().friendsOpen, false, "a save from before it existed");
+    h.store.getState().setFriendsOpen(true);
+    h.flush();
+    const reopened = await load(h.saved());
+    assert.equal(reopened.store.getState().friendsOpen, true);
+    reopened.store.getState().resetWidths();
+    assert.equal(reopened.store.getState().friendsOpen, true, "resetting widths leaves it");
+    reopened.flush();
+  } finally { h.flush(); }
+  for (const damaged of ["yes", 1, null]) {
+    const d = await load({ state: { friendsOpen: damaged }, version: 0 });
+    try { assert.equal(d.store.getState().friendsOpen, false); } finally { d.flush(); }
   }
 });
