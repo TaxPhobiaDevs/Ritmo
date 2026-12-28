@@ -16,7 +16,7 @@ import { useSession } from "./session";
 import { cleanMessageBody, socialTrack } from "./socialValidation";
 import { ipcMessage } from "./spotify";
 import { isExpandedViewport } from "./viewport";
-import { visibleActivity } from "./visualActivity";
+import { visibleActivity, visualActivity } from "./visualActivity";
 import { usePlayer } from "../stores/player";
 import { usePanelLayout } from "../stores/panelLayout";
 import { useRoom } from "../stores/room";
@@ -172,8 +172,20 @@ async function peopleChanged(): Promise<void> {
   const at = generation;
   const who = (): string => [social().friends, social().blocked].map((l) => l.map((p) => p.userId).sort().join()).join("|");
   const before = who();
+  const { ready, incoming } = social();
   await readPeople();
+  if (at === generation && ready) {
+    for (const p of social().incoming) {
+      if (!incoming.some((i) => i.userId === p.userId)) notify(p.displayName, "Wants to be your friend");
+    }
+  }
   if (at === generation && who() !== before) void readChats();
+}
+
+/** Tells the computer, unless this is the window in use: there it's on screen already. */
+function notify(title: string, body: string, chat: string | null = null): void {
+  if (visualActivity.getSnapshot()) return;
+  void requireBridge().notify(title, body, chat).catch(() => undefined);
 }
 
 /* ---------------- the connection ---------------- */
@@ -614,6 +626,10 @@ function received(e: SocialEvent): void {
       const known = social().conversations.some((c) => c.id === conversationId);
       for (const page of loadingPages) if (page.conversationId === conversationId) page.said.push(e.message);
       store.setState((s) => applyMessageEvent(s, e, myId(), isReading(conversationId)));
+      if (e.change === "new" && senderId !== myId()) {
+        const from = social().friends.find((f) => f.userId === senderId);
+        notify(from?.displayName ?? "New message", messagePreview(e.message), conversationId);
+      }
       if (e.change === "new" && senderId !== myId()) stopTyping(conversationId);
       markReadIfReading();
       // A deleted one may have been unread.
@@ -631,11 +647,16 @@ function received(e: SocialEvent): void {
       // A new invite from the same person to the same room takes the place of the one before.
       const others = social().roomInvites.filter((i) => i.roomCode !== invite.roomCode || i.inviter.userId !== invite.inviter.userId);
       store.setState({ roomInvites: [invite, ...others] });
+      notify(invite.inviter.displayName, `Invites you to ${invite.roomTitle || "their Room"}`);
       readPeople.stale();
       return;
     }
     case "state_changed":
       void peopleChanged();
+      return;
+    case "presence_changed":
+      // An answer already on its way may be from before this.
+      if (presenceWanted()) void Promise.resolve(presenceAsked).then(readPresence);
       return;
     case "typing":
       store.setState((s) => ({ typing: { ...s.typing, [e.conversationId]: Date.now() + TYPING_LASTS_MS } }));
@@ -713,6 +734,11 @@ export function listenForSocial(): () => void {
     }),
     bridge.onSocialEvent(received),
     bridge.onFriendLink(() => void takeFriendLink()),
+    bridge.onNotificationClick((chat) => {
+      if (chat && social().conversations.some((c) => c.id === chat)) showChat(chat);
+      else if (isExpandedViewport()) useUI.getState().openFriends();
+      else useUI.getState().navigate({ name: "social" });
+    }),
     () => window.removeEventListener("online", resumeSocial),
   ];
   window.addEventListener("online", resumeSocial);

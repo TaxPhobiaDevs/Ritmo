@@ -14,7 +14,7 @@ const code = build({
     contents: `export * from "./src/lib/social"; export * from "./src/stores/social";
       export { usePlayer } from "./src/stores/player"; export { useRoom } from "./src/stores/room";
       export { useUI, friendsShown } from "./src/stores/ui"; export { usePanelLayout } from "./src/stores/panelLayout"; export { useSession } from "./src/lib/session";
-      export { visibleActivity } from "./src/lib/visualActivity";`,
+      export { visibleActivity, visualActivity } from "./src/lib/visualActivity";`,
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
     sourcefile: "social-store-entry.ts",
     loader: "ts",
@@ -84,6 +84,7 @@ async function setup({ session = { mode: "account", kind: "supabase", userId: "a
     get: (_, name) => {
       if (name === "platform") return "win32";
       if (name === "onSocialEvent") return (cb) => { on.social = cb; return () => { on.social = () => undefined; }; };
+      if (name === "onNotificationClick") return (cb) => { on.click = cb; return () => undefined; };
       if (name === "onFriendLink") return (cb) => { on.link = cb; return () => undefined; };
       if (typeof name !== "string" || name.startsWith("on")) return () => () => undefined;
       return async (...args) => {
@@ -885,4 +886,51 @@ test("Rooms open small, on the right; the full page gives way to the small panel
   h.m.useUI.setState({ rightPanel: "details" });
   ui().openRoom();
   assert.equal(ui().view.name, "room");
+});
+
+test("a friend who comes or goes shows at once, also when an older answer is on its way", async () => {
+  const h = await setup();
+  await h.connected();
+  const at = (status) => [{ userId: SAM, status, track: null, roomCode: null, roomTitle: null, updatedAtMs: 1 }];
+  await h.emit({ kind: "presence_changed" });
+  assert.equal(h.count("socialFriendsPresence"), 0, "nobody is looking");
+  const old = later();
+  h.answers.socialFriendsPresence = () => old.promise;
+  const stop = h.m.watchPresence();
+  await settle();
+  await h.emit({ kind: "presence_changed" });
+  h.answers.socialFriendsPresence = at("online");
+  old.done(at("offline"));
+  await settle();
+  assert.equal(h.s().presence[SAM].status, "online");
+  h.answers.socialFriendsPresence = at("offline");
+  await h.emit({ kind: "presence_changed" });
+  assert.equal(h.s().presence[SAM].status, "offline");
+  stop();
+  h.stop();
+});
+
+test("the computer's notifications: messages, invites and requests, only while the window isn't in use", async () => {
+  windowWidth(1440);
+  const h = await setup();
+  await h.connected();
+  const told = () => h.calls.filter((c) => c[0] === "notify").map((c) => c.slice(1));
+  await h.emit(event("new", msg(20, { body: "are you there?" })));
+  assert.deepEqual(told().at(-1).slice(1), ["are you there?", CHAT]);
+  await h.emit(event("new", msg(21, { senderId: ME })));
+  await h.emit(event("edit", msg(20, { body: "edited", updatedAtMs: NOW + 1 })));
+  assert.equal(told().length, 1, "not one's own, nor an edit");
+  await h.emit({ kind: "room_invite", invite: { inviteId: uuid(701), inviter: person(SAM), roomCode: "ABC234", roomTitle: "Friday", locked: false, expiresAtMs: NOW + 60_000 } });
+  assert.equal(told().at(-1)[1], "Invites you to Friday");
+  h.answers.socialBootstrap = boot({ incoming: [{ ...person(KIM, "Kim"), createdAtMs: NOW }] });
+  await h.emit({ kind: "state_changed" });
+  await h.emit({ kind: "state_changed" });
+  assert.deepEqual(told().slice(2), [["Kim", "Wants to be your friend", null]], "a request, once");
+  h.m.visualActivity.setActive(true);
+  await h.emit(event("new", msg(22)));
+  assert.equal(told().length, 3, "in the window in use it's on screen");
+  h.m.visualActivity.setActive(false);
+  h.on.click(CHAT);
+  assert.equal(h.m.activeConversationId(), CHAT, "a click opens the chat");
+  h.stop();
 });

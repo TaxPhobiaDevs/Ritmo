@@ -483,6 +483,10 @@ export function createTauriApi(runtime?: InjectedRuntime): RitmoApi {
     onSocialEvent: (cb: (event: SocialEvent) => void) => subscribeEvent("social:event", cb),
     socialTakeFriendLink: (): Promise<string | null> => invoke("social_take_friend_link"),
     onFriendLink: (cb: () => void) => subscribeEvent("social:friendLink", () => cb()),
+    notify: (title: string, body: string, chat: string | null): Promise<void> =>
+      isMobilePlatform ? Promise.resolve() : invoke("desktop_notify", { title, body, chat }),
+    onNotificationClick: (cb: (chat: string | null) => void) =>
+      isMobilePlatform ? () => undefined : subscribeEvent("notification:click", cb),
 
     // Discord Rich Presence (native Rust IPC on Desktop; unsupported on iOS/iPadOS)
     discordRpcUpdateConfig: (enabled: boolean): Promise<DiscordRpcStatus> =>

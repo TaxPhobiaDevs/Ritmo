@@ -275,6 +275,46 @@ function FriendHoverCard({
   );
 }
 
+/** Rooms, small, on the right: the panel on or off. */
+function RoomsButton() {
+  const { state: room, connectionState } = useRoom((s) => s.view);
+  const sittingOut = useRoom((s) => s.sittingOut);
+  const unread = useRoom((s) => s.unreadChatCount);
+  const full = useUI((s) => s.view.name === "room");
+  const open = useUI((s) => s.rightPanel === "room") || full;
+  const label = full
+    ? "Shrink the Room to the side panel"
+    : room
+      ? `${room.title || `Room ${room.code}`}, ${room.members.length} listening${unread ? `, ${unread} unread` : ""}`
+      : "Rooms: listen together";
+  const dot = connectionState === "offline" ? "bg-status-danger" : connectionState !== "connected" || sittingOut ? "bg-status-warn" : "bg-status-live";
+  return (
+    <div className="shrink-0 flex flex-col items-center pb-1.5 w-full">
+      <Tooltip label={label} side="left">
+        <button
+          type="button"
+          data-dock-rooms=""
+          aria-label={label}
+          aria-pressed={open}
+          onClick={() => useUI.getState().toggleRoom()}
+          className={`relative grid place-items-center w-11 h-11 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
+            open ? "bg-ink-hi/[0.14] text-ink-hi" : "bg-ink-hi/[0.06] text-ink-hi/80 hover:text-ink-hi hover:bg-ink-hi/[0.11]"
+          }`}
+        >
+          <Radio className="w-[18px] h-[18px]" />
+          {room && <span aria-hidden className={`absolute bottom-1 right-1 w-2 h-2 rounded-full ring-2 ring-[#0c0c0e] ${dot}`} />}
+          {unread > 0 && !full && (
+            <span aria-hidden className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums ring-2 ring-[#0c0c0e]">
+              {unread > 9 ? "9+" : unread}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+      <div className="w-7 h-px bg-ink-hi/[0.08] mt-2" />
+    </div>
+  );
+}
+
 /* ============================================================ Slim Rail (72px) */
 
 export function FriendsDockRail() {
@@ -492,6 +532,8 @@ export function FriendsDockRail() {
           <div className="w-7 h-px bg-ink-hi/[0.08] mt-2" />
         </div>
 
+        <RoomsButton />
+
         {/* Friends avatar stack */}
         <div className="edge-fades flex-1 min-h-0 w-full overflow-y-auto no-scrollbar flex flex-col items-center gap-1.5 py-1.5 px-1">
           {renderRailBody()}
@@ -634,6 +676,7 @@ export function FriendsDockExpanded() {
   const [starting, setStarting] = useState(false);
   const dockChatId = useUI((s) => s.dockChatId);
   const room = useRoom((s) => s.view.state);
+  const unreadRoom = useRoom((s) => s.unreadChatCount);
   const collapse = () => useUI.getState().closeFriends();
 
   const openConversation = useMemo(
@@ -827,7 +870,7 @@ export function FriendsDockExpanded() {
 
         <div className="shrink-0 px-3 pb-2">
           <Btn variant="subtle" icon={Radio} className="w-full h-9" onClick={() => useUI.getState().openRoom()}>
-            {room ? `Open ${room.title || "your Room"}` : "Start a Room"}
+            {room ? `Open ${room.title || "your Room"}${unreadRoom ? ` · ${unreadRoom} new` : ""}` : "Start a Room"}
           </Btn>
         </div>
 

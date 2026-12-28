@@ -531,4 +531,6 @@ export type SocialEvent =
   | { kind: "read"; conversationId: string; userId: string; lastReadAtMs: number; lastReadMessageId: string }
   | { kind: "room_invite"; invite: RoomFriendInvite }
   | { kind: "state_changed" }
+  /** A friend came, went, or does something else now. */
+  | { kind: "presence_changed" }
   | { kind: "typing"; conversationId: string; userId: string };

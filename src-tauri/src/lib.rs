@@ -153,6 +153,20 @@ pub fn require_main_window(window: &Window) -> Result<(), String> {
     Ok(())
 }
 
+/// Shows a notification of the computer's. A click brings Ritmo back (see `on_action` in `run`)
+/// and tells the page which chat it was about.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+fn desktop_notify(window: Window, app: AppHandle, title: String, body: String, chat: Option<String>) -> Result<(), String> {
+    require_main_window(&window)?;
+    use tauri_plugin_notification::NotificationExt;
+    let mut notification = app.notification().builder().title(title).body(body);
+    if let Some(chat) = chat {
+        notification = notification.extra("chat", chat);
+    }
+    notification.show().map_err(|e| e.to_string())
+}
+
 /// Generic sidecar RPC dispatcher for main-window commands (Desktop only).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
@@ -324,6 +338,7 @@ pub fn run() {
             files::replay_copy_image,
             // Deep link & Rooms
             deeplink::room_take_invite,
+            desktop_notify,
             deeplink::social_take_friend_link,
             // Native auth windows (HttpOnly cookies)
             auth_window::spotify_connect,
@@ -381,6 +396,13 @@ pub fn run() {
             window::install_power_monitor(&handle);
             media_mgr.start();
             updater_mgr.start_background_checks(handle.clone());
+
+            let click_handle = handle.clone();
+            tauri_plugin_notification::NotificationExt::notification(app).on_action(move |action| {
+                window::show_main_window(&click_handle);
+                let chat = action.notification().and_then(|n| n.extra().get("chat").cloned()).unwrap_or(Value::Null);
+                let _ = click_handle.emit_to("main", "notification:click", chat);
+            })?;
 
             let dl_handle = handle.clone();
             app.deep_link().on_open_url(move |event| {

@@ -315,6 +315,10 @@ export interface RitmoApi {
   /** A friend code or @handle from a ritmo://friend/ link, once. */
   socialTakeFriendLink: () => Promise<string | null>;
   onFriendLink: (cb: () => void) => () => void;
+  /** A notification from the computer itself, about that chat (its id) or none. Does nothing on phones. */
+  notify: (title: string, body: string, chat: string | null) => Promise<void>;
+  /** One was clicked; the window is already back in front. */
+  onNotificationClick: (cb: (chat: string | null) => void) => () => void;
 
   // Discord Rich Presence (native Rust IPC)
   discordRpcUpdateConfig: (enabled: boolean) => Promise<DiscordRpcStatus>;

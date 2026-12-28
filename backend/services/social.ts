@@ -307,6 +307,7 @@ const EVENTS: Record<string, (payload: unknown) => SocialEvent | null> = {
     return invite && { kind: "room_invite", invite };
   },
   state_changed: () => ({ kind: "state_changed" }),
+  presence_changed: () => ({ kind: "presence_changed" }),
 };
 
 /* ---------------- connection ---------------- */

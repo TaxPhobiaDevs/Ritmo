@@ -573,7 +573,7 @@ export function PlayerBar({
             </button>
           )}
           {/* In a room: monochrome-first live pill with 6px semantic dot. */}
-          {roomCode && (
+          {isMedium && roomCode && (
             <button
               type="button"
               onClick={() => {
@@ -591,7 +591,8 @@ export function PlayerBar({
               <span className="tabular-nums">{roomCount}</span>
             </button>
           )}
-          <BarButton
+          {/* Wider windows have it in the friends dock. */}
+          {isMedium && <BarButton
             onClick={() => {
               toggleRoom();
               if (isMedium && onOpenRightDrawer) onOpenRightDrawer();
@@ -611,7 +612,7 @@ export function PlayerBar({
                 {unreadRoomChat > 9 ? "9+" : unreadRoomChat}
               </span>
             )}
-          </BarButton>
+          </BarButton>}
           {!hideVolumeBar && !isMobile && !isMedium && <VolumeControl VolIcon={VolIcon} />}
           {isMobile && (
             <BarButton
