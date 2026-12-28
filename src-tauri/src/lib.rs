@@ -31,6 +31,8 @@ use serde::Serialize;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use serde_json::Value;
 use tauri::{Manager, State, Window};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tokio::sync::OnceCell;
 
