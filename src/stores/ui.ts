@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import type { SearchFilter, SocialAttachment, Track } from "../types";
+import { isCompactViewport } from "../lib/viewport";
 import { usePanelLayout } from "./panelLayout";
 
 export type ViewName =
@@ -196,7 +197,10 @@ export interface UIState {
   setSearchQuery(q: string): void;
   setSearchFilter(f: SearchFilter): void;
   toggleQueue(): void;
+  /** The small Room panel on or off; from the full Room page, back to the small panel. */
   toggleRoom(): void;
+  /** Shows the Room: the small panel, or its page on phones. */
+  openRoom(): void;
   /** Opens the friends dock into its panel, over the queue or the Room if they are there. */
   openFriends(): void;
   closeFriends(): void;
@@ -458,9 +462,19 @@ export const useUI = create<UIState>((set, get) => ({
   },
 
   toggleRoom() {
-    // Never duplicate RoomPanel inside RightRail while RoomView is open.
-    if (get().view.name === "room") return;
+    if (get().view.name === "room") {
+      if (get().navPast.length) get().goBack();
+      else get().navigate({ name: "home" });
+      set({ rightPanel: "room" });
+      return;
+    }
     set({ rightPanel: get().rightPanel === "room" ? "details" : "room" });
+  },
+
+  openRoom() {
+    if (get().view.name === "room") return;
+    if (isCompactViewport()) get().navigate({ name: "room" });
+    else set({ rightPanel: "room" });
   },
 
   openFriends() {

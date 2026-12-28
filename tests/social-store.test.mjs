@@ -858,3 +858,31 @@ test("the friends panel gives way to the queue and to a Room, and comes back as 
   assert.deepEqual([h.m.friendsShown(), kept()], [false, false]);
   h.stop();
 });
+
+test("Rooms open small, on the right; the full page gives way to the small panel again", async () => {
+  windowWidth(1440);
+  const h = await setup();
+  const ui = () => h.m.useUI.getState();
+  ui().navigate({ name: "library" });
+  ui().openRoom();
+  assert.deepEqual([ui().view.name, ui().rightPanel], ["library", "room"]);
+  ui().openRoom();
+  assert.equal(ui().rightPanel, "room", "asking again doesn't close it");
+  ui().navigate({ name: "room" });
+  ui().openRoom();
+  assert.equal(ui().view.name, "room", "already in front, in full");
+  ui().toggleRoom();
+  assert.deepEqual([ui().view.name, ui().rightPanel], ["library", "room"], "back where they were, with the small panel");
+
+  // Whatever the right side showed before, and with no page to go back to.
+  ui().toggleQueue();
+  h.m.useUI.setState({ view: { name: "room" }, navPast: [], rightPanelBeforeRoom: "queue" });
+  ui().toggleRoom();
+  assert.deepEqual([ui().view.name, ui().rightPanel], ["home", "room"]);
+
+  // Phones have no side panel: the page it is.
+  windowWidth(390);
+  h.m.useUI.setState({ rightPanel: "details" });
+  ui().openRoom();
+  assert.equal(ui().view.name, "room");
+});

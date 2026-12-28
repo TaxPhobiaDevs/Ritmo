@@ -749,7 +749,7 @@ export function NowPlaying() {
                 type="button"
                 onClick={() => {
                   close();
-                  useUI.getState().navigate({ name: "room" });
+                  useUI.getState().openRoom();
                 }}
                 aria-label={`Open the room, ${roomView.state.members.length} listening`}
                 className="inline-flex items-center gap-1.5 px-4 h-11 rounded-full bg-white/[0.08] text-[14px] font-semibold text-white/90 active:bg-white/[0.16]"

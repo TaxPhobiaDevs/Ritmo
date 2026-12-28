@@ -58,7 +58,7 @@ export function DiscordJoinModal() {
       const res = await joinRoom(pending.code, { silent: true });
       if (res.ok && useRoom.getState().view.state?.code === pending.code) {
         setPending(null);
-        useUI.getState().navigate({ name: "room" });
+        useUI.getState().openRoom();
       } else {
         setError(res.error || "Couldn't join that room. It may be locked, full, or ended.");
       }
@@ -109,7 +109,7 @@ export function DiscordJoinModal() {
               size="sm"
               onClick={() => {
                 setPending(null);
-                useUI.getState().navigate({ name: "room" });
+                useUI.getState().openRoom();
               }}
             >
               Open Room

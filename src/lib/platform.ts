@@ -126,7 +126,7 @@ export function resolvePlatformInfo(opts: ResolvePlatformOptions = {}): Platform
 
 function readBrowserPlatformOptions(): ResolvePlatformOptions {
   if (typeof window === "undefined") return {};
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(window.location?.search);
   const queryPlatform = params.get("platform");
   const injected = (window as { __RITMO_RUNTIME__?: { platform?: string } }).__RITMO_RUNTIME__;
   const bridge = (window as { ritmo?: { platform?: string } }).ritmo;
@@ -157,7 +157,7 @@ export const capabilities: PlatformCapabilities = info.capabilities;
 
 function applySafeAreaPreviewOverrides(): void {
   if (typeof window === "undefined" || typeof document === "undefined") return;
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(window.location?.search);
   const rootStyle = document.documentElement.style;
   const map: Array<[string, string]> = [
     ["safeTop", "--safe-top"],
