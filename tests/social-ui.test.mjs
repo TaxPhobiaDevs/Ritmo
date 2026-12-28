@@ -837,7 +837,7 @@ test("the + beside the field sends the song playing or a playlist", async () => 
       usePlayer.setState({ queue: [track], index: 0 });
     });
     const [song, list] = await menu();
-    assert.deepEqual([song.note, song.disabled, list.children.map((c) => c.label)], [track.title, false, ["Mix"]]);
+    assert.deepEqual([song.disabled, list.children.map((c) => c.label)], [false, ["Mix"]]);
     await h.run(() => song.action());
     assert.equal(calls.find(([n]) => n === "socialSendMessage")[1].attachment.kind, "track");
     await h.run(() => list.children[0].action());

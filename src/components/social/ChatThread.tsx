@@ -294,7 +294,6 @@ function Composer({ conversation, loaded, replyTo, editing, done, edited, sent }
     return [
       {
         label: "Send this song",
-        note: shareable?.title ?? (song ? "Songs on this computer can't be sent" : "Nothing playing"),
         icon: Music2,
         disabled: !shareable,
         action: () => {
@@ -305,12 +304,11 @@ function Composer({ conversation, loaded, replyTo, editing, done, edited, sent }
       },
       {
         label: "Send a playlist",
-        note: playlists.length ? "Pick one of yours" : "No playlists yet",
         icon: ListMusic,
         disabled: sharing || !playlists.length,
         children: playlists.map((p) => ({ label: p.name, action: () => void sharePlaylist(p) })),
       },
-      ...(inRoom ? [{ label: "Invite to Room", note: "The one you're in", icon: UserPlus, disabled: inviting, action: invite }] : []),
+      ...(inRoom ? [{ label: "Invite to Room", icon: UserPlus, disabled: inviting, action: invite }] : []),
     ];
   };
 
@@ -338,7 +336,8 @@ function Composer({ conversation, loaded, replyTo, editing, done, edited, sent }
           title="Add to message"
           aria-haspopup="menu"
           disabled={!loaded}
-          className={`${action} rounded-full`}
+          // A finger needs the full 44px.
+          className={isCompact ? `${action} rounded-full` : "w-8 h-11 -ml-1.5 shrink-0 grid place-items-center rounded-full disabled:opacity-40"}
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
             useUI.getState().openContextMenu(r.left, r.top - 4, addMenu(), { above: true });
