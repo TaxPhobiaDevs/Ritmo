@@ -11,7 +11,7 @@ import { useSocial } from "../stores/social";
 import { useUI, type SocialTab } from "../stores/ui";
 import type { ConversationSummary } from "../types";
 import { ChatThread } from "../components/social/ChatThread";
-import { FriendsPanel, SocialAvatar } from "../components/social/FriendsPanel";
+import { FriendsPanel, SocialAvatar, statusOf } from "../components/social/FriendsPanel";
 import { Btn, EmptyState, ErrorState, IconBtn, ListSkeleton } from "../components/primitives";
 import { SearchField } from "../components/ui/Input";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
@@ -51,7 +51,7 @@ export function chatTime(ms: number): string {
 }
 
 function ChatRow({ chat, open }: { chat: ConversationSummary; open: boolean }) {
-  const status = useSocial((s) => s.presence[chat.peer.userId]?.status);
+  const status = useSocial((s) => statusOf(s.presence[chat.peer.userId]));
   return (
     <li>
       <button

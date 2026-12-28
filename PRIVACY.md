@@ -25,11 +25,11 @@ Rooms, friends and chat need an account and run on Ritmo's server, a database ho
 - **Friends:** your friendships and requests, and the people you blocked.
 - **Chat:** your messages, replies, reactions and what you share in them, when they were sent, and how far you have read.
 - **Shared playlists:** a copy of the name and songs of each playlist you send to a friend. The newest 100 are kept.
-- **Presence:** when the app was last active and what you were playing. Only the latest is kept, not a history.
+- **Presence:** when the app was last active, whether you were away from it, and what you were playing. Only the latest is kept, not a history.
 - **Rooms:** the Room's members, queue and recent activity while it is open, and Room invites.
 
 **Who can see it:**
-- Friends see your name, picture and handle. They also see when you're online, what you're listening to and the Room you're in. **This is on by default**; you can turn it off in Settings under Friends.
+- Friends see your name, picture and handle. They also see when you're online or away, what you're listening to and the Room you're in. **This is on by default**; you can turn it off in Settings under Friends.
 - Anyone signed in who enters your exact friend code or handle can find your name and picture, unless one of you blocked the other.
 - Only the two people in a chat can read it in the app. Messages are encrypted on their way to the server but are **not end-to-end encrypted**: whoever runs the server can technically read them. Don't send passwords or other secrets.
 

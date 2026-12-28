@@ -14,10 +14,18 @@ import type { FriendPresence, SocialPerson } from "../../types";
 import { RoomAvatar, type RoomAvatarSize } from "../RoomAvatar";
 import { Btn, EmptyState, IconBtn } from "../primitives";
 
-const DOTS: Partial<Record<FriendPresence["status"], [color: string, label: string]>> = {
-  online: ["bg-status-live", "Online"],
-  listening: ["bg-accent", "Listening"],
-  in_room: ["bg-status-warn", "In a Room"],
+export type SocialStatus = FriendPresence["status"] | "idle";
+
+/** Idle only counts for someone who is online and nothing more. */
+export const statusOf = (presence?: FriendPresence): SocialStatus =>
+  presence?.status === "online" && presence.idle ? "idle" : (presence?.status ?? "offline");
+
+export const STATUS: Record<SocialStatus, { dot: string; label: string }> = {
+  online: { dot: "bg-status-live", label: "Online" },
+  idle: { dot: "bg-status-warn", label: "Idle" },
+  listening: { dot: "bg-accent", label: "Listening" },
+  in_room: { dot: "bg-accent", label: "In a Room" },
+  offline: { dot: "bg-ink-hi/30", label: "Offline" },
 };
 
 export function SocialAvatar({
@@ -26,17 +34,16 @@ export function SocialAvatar({
   size = "md",
 }: {
   person: SocialPerson;
-  status?: FriendPresence["status"];
+  status?: SocialStatus;
   size?: RoomAvatarSize;
 }) {
-  const dot = DOTS[status];
   return (
     <span className="relative shrink-0 inline-flex">
       <RoomAvatar userId={person.userId} name={person.displayName} avatarUrl={person.avatarUrl} size={size} />
-      {dot && (
+      {status !== "offline" && (
         <>
-          <span aria-hidden className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-canvas ${dot[0]}`} />
-          <span className="sr-only">{dot[1]}</span>
+          <span aria-hidden className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-canvas ${STATUS[status].dot}`} />
+          <span className="sr-only">{STATUS[status].label}</span>
         </>
       )}
     </span>
@@ -126,7 +133,7 @@ function Friend({ friend }: { friend: SocialPerson }) {
         className="min-w-0 flex-1 flex items-center gap-3 min-h-[56px] px-2 rounded-xl text-left focus-visible:ring-2 focus-visible:ring-ink-hi/60"
       >
         <span className="sr-only">Message </span>
-        <SocialAvatar person={friend} status={status} />
+        <SocialAvatar person={friend} status={statusOf(presence)} />
         <span className="min-w-0 flex-1">
           <span className="block text-[13.5px] font-semibold text-ink-hi truncate">{friend.displayName}</span>
           {detail && <span className="block text-[11.5px] text-ink-faint truncate">{detail}</span>}
@@ -173,7 +180,7 @@ export function FriendsPanel({ query = "" }: { query?: string }) {
   const outgoing = useSocial((s) => s.outgoing);
   const blocked = useSocial((s) => s.blocked);
   // Only who is in which group: a new poll that moves nobody doesn't draw the list again.
-  useSocial((s) => s.friends.map((f) => s.presence[f.userId]?.status ?? "offline").join());
+  useSocial((s) => s.friends.map((f) => statusOf(s.presence[f.userId])).join());
   const { presence } = useSocial.getState();
 
   const needle = query.trim().toLowerCase();

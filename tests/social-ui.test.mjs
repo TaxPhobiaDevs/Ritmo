@@ -984,18 +984,52 @@ test("Remove friend and Block work from the dock menu (row button and rail conte
   }
 });
 
-test("Open in Social navigates to the Social page directly from dock header and inline chat", async () => {
-  const h = await mount(React.createElement(FriendsDockExpanded), { social: threadOf() });
+test("the dock has one list: friends and chats together, each friend with a status tag", async () => {
+  const at = (userId, status, more = {}) => ({ userId, status, idle: false, track: null, roomCode: null, roomTitle: null, updatedAtMs: 1, ...more });
+  const people = ["sam", "ida", "lea", "ron", "off"].map((userId) => ({ userId, displayName: userId.toUpperCase(), handle: null, avatarUrl: null, sinceMs: 1 }));
+  const stranger = { userId: "old", displayName: "OLD", handle: null, avatarUrl: null };
+  const h = await mount(React.createElement(FriendsDockExpanded), {
+    social: {
+      friends: people,
+      outgoing: [{ ...stranger, userId: "ask", displayName: "ASK", createdAtMs: 1 }],
+      presence: { sam: at("sam", "online"), ida: at("ida", "online", { idle: true }), lea: at("lea", "listening", { track, idle: true }), ron: at("ron", "in_room", { roomTitle: "Late night" }) },
+      conversations: [
+        chat({ id: "c1", peer: people[4], unreadCount: 2, lastMessagePreview: "unread from off" }),
+        chat({ id: "c2", peer: stranger, unreadCount: 0, lastMessagePreview: "long ago" }),
+      ],
+    },
+  });
   try {
     await h.run(() => useUI.setState({ view: { name: "home" }, dockChatId: null }));
-    await h.press(h.button("Open Friends page"));
-    assert.deepEqual(useUI.getState().view, { name: "social" });
+    const tags = Object.fromEntries(h.$$("[data-status]").map((el) => [el.previousElementSibling.textContent, el.textContent]));
+    assert.deepEqual(tags, { OFF: "Offline", SAM: "Online", IDA: "Idle", LEA: "Listening", RON: "In a Room" });
+    assert.match(h.$$('ul[aria-label="Friends and chats"] li')[0].textContent, /OFF.*unread from off.*2/, "unread comes first");
+    assert.ok(h.text().includes("long ago"), "a chat with someone who isn't a friend any more is still there");
+    assert.ok(!h.button("More for OLD"));
+    assert.ok(!h.button("Activity") && !h.button("Chats"));
+    for (const gone of ["Collapse friends to dock", "Collapse to dock", "Open Friends page", "Open in Social"]) assert.ok(!h.button(gone), gone);
+    assert.ok(h.button("Expand Now Playing"));
+    await h.press(h.button("Cancel"));
+    assert.deepEqual(calls.find(([n]) => n === "socialRemoveFriend"), ["socialRemoveFriend", "ask"]);
+  } finally { await h.close(); }
+});
 
-    await h.run(() => useUI.setState({ view: { name: "home" }, dockChatId: "c1" }));
-    await h.press(h.button("Open in Social"));
-    assert.deepEqual(useUI.getState().view, { name: "social", param: "c1" });
+test("Rooms is the last thing in the dock, outside what scrolls: open, in a chat and closed", async () => {
+  const h = await mount(React.createElement(FriendsDockExpanded), { social: threadOf() });
+  try {
+    for (const dockChatId of [null, "c1"]) {
+      await h.run(() => useUI.setState({ view: { name: "home" }, dockChatId }));
+      const rooms = h.button("Start a Room");
+      assert.equal(rooms.closest("aside").lastElementChild, rooms.parentElement);
+      assert.equal(rooms.closest(".overflow-y-auto"), null);
+    }
   } finally {
     useUI.setState({ dockChatId: null });
     await h.close();
   }
+  const rail = await mount(React.createElement(FriendsDockRail));
+  try {
+    const rooms = rail.$$("[data-dock-rooms]")[0];
+    assert.ok(rail.$$("#friends-dock")[0].lastElementChild.contains(rooms));
+  } finally { await rail.close(); }
 });

@@ -297,7 +297,7 @@ export interface RitmoApi {
   socialRemoveFriend: (userId: string) => Promise<void>;
   socialBlockUser: (userId: string) => Promise<void>;
   socialUnblockUser: (userId: string) => Promise<void>;
-  socialHeartbeat: (online: boolean, track: Track | null) => Promise<void>;
+  socialHeartbeat: (online: boolean, track: Track | null, idle: boolean) => Promise<void>;
   socialFriendsPresence: () => Promise<FriendPresence[]>;
   socialOpenDm: (friendId: string) => Promise<ConversationSummary>;
   socialListConversations: () => Promise<ConversationSummary[]>;

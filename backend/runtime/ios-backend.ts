@@ -938,7 +938,7 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
       case "social:unblockUser":
         return s.social.unblockUser(params[0] as never);
       case "social:heartbeat":
-        return s.social.heartbeat(params[0] as never, params[1] as never);
+        return s.social.heartbeat(params[0] as never, params[1] as never, params[2] === true);
       case "social:friendsPresence":
         return s.social.friendsPresence();
       case "social:openDm":

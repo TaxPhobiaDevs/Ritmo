@@ -271,6 +271,7 @@ function presence(raw: unknown): FriendPresence | null {
   return {
     userId: o.userId,
     status,
+    idle: o.idle === true,
     track: socialTrack(o.track),
     roomCode: roomCode(o.roomCode),
     roomTitle: str(o.roomTitle),
@@ -572,9 +573,14 @@ export async function unblockUser(userId: string): Promise<void> {
 }
 
 /** "I'm here, and this is playing" (a song of this computer's is left out). Nothing without an account in use. */
-export async function heartbeat(online: boolean, track: Track | null): Promise<void> {
+export async function heartbeat(online: boolean, track: Track | null, idle = false): Promise<void> {
   if (!account) return;
-  await rpc("social_heartbeat", { p_online: online === true, p_track: online === true ? socialTrack(track) : null });
+  await rpc("social_heartbeat", {
+    p_online: online === true,
+    p_track: online === true ? socialTrack(track) : null,
+    // Left out unless true: a server without 0013 doesn't know it.
+    ...(idle ? { p_idle: true } : {}),
+  });
 }
 
 export async function friendsPresence(): Promise<FriendPresence[]> {

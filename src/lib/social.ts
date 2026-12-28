@@ -26,6 +26,8 @@ import type { ChatMessage, RoomFriendInvite, SocialAttachment, SocialConnectionS
 
 const PRESENCE_EVERY_MS = 45_000;
 const HEARTBEAT_EVERY_MS = 60_000;
+/** This long without touching Ritmo, and nothing playing, is idle. */
+const IDLE_AFTER_MS = 10 * 60_000;
 const SONG_SETTLES_MS = 3_000;
 /** The other side says it again every 3 s while typing. */
 const TYPING_LASTS_MS = 5_000;
@@ -281,12 +283,21 @@ export function watchPresence(): () => void {
 
 let heartbeatTimer = 0;
 let songTimer = 0;
+let lastInput = Date.now();
+let saidIdle = false;
 
 function beat(): void {
   const { queue, index, playing } = usePlayer.getState();
   // Null for a song of this computer's.
   const track = playing && social().profile?.shareListening ? socialTrack(queue[index]) : null;
-  void inBackground(() => requireBridge().socialHeartbeat(true, track), () => ({}));
+  saidIdle = !playing && Date.now() - lastInput >= IDLE_AFTER_MS;
+  void inBackground(() => requireBridge().socialHeartbeat(true, track, saidIdle), () => ({}));
+}
+
+/** The person is there: friends hear at once that they're back. */
+function touched(): void {
+  lastInput = Date.now();
+  if (saidIdle && heartbeatTimer) beat();
 }
 
 /** Also with the window hidden: listening in the background is still listening. */
@@ -302,6 +313,7 @@ function updateHeartbeat(): void {
 }
 
 function songChanged(): void {
+  lastInput = Date.now(); // also from the media keys, with the window untouched
   if (!heartbeatTimer) return;
   window.clearTimeout(songTimer);
   songTimer = window.setTimeout(beat, SONG_SETTLES_MS);
@@ -740,6 +752,10 @@ export function listenForSocial(): () => void {
       else useUI.getState().navigate({ name: "social" });
     }),
     () => window.removeEventListener("online", resumeSocial),
+    ...(["pointermove", "pointerdown", "keydown", "wheel"] as const).map((type) => {
+      window.addEventListener(type, touched, { capture: true, passive: true });
+      return () => window.removeEventListener(type, touched, { capture: true });
+    }),
   ];
   window.addEventListener("online", resumeSocial);
   followAccount();

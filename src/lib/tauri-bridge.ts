@@ -466,7 +466,7 @@ export function createTauriApi(runtime?: InjectedRuntime): RitmoApi {
     socialRemoveFriend: (userId: string): Promise<void> => sidecar("social:removeFriend", userId),
     socialBlockUser: (userId: string): Promise<void> => sidecar("social:blockUser", userId),
     socialUnblockUser: (userId: string): Promise<void> => sidecar("social:unblockUser", userId),
-    socialHeartbeat: (online: boolean, track: Track | null): Promise<void> => sidecar("social:heartbeat", online, track),
+    socialHeartbeat: (online: boolean, track: Track | null, idle: boolean): Promise<void> => sidecar("social:heartbeat", online, track, idle),
     socialFriendsPresence: (): Promise<FriendPresence[]> => sidecar("social:friendsPresence"),
     socialOpenDm: (friendId: string): Promise<ConversationSummary> => sidecar("social:openDm", friendId),
     socialListConversations: (): Promise<ConversationSummary[]> => sidecar("social:listConversations"),

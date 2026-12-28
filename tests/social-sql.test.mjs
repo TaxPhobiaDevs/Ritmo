@@ -15,6 +15,7 @@ const file = (name) => readFileSync(new URL(`../supabase/migrations/${name}.sql`
 const BEFORE = ["0002-rooms", "0003-display-names", "0004-room-queue-and-away", "0005-advisor-fixes", "0008-rooms-v2", "0009-rooms-hardening"].map(file);
 const SOCIAL = file("0011-friends-and-chat");
 const LIVE_PRESENCE = file("0012-live-presence");
+const IDLE_PRESENCE = file("0013-idle-presence");
 const ROLES = "create role anon nologin; create role authenticated nologin;";
 // Supabase's defaults for new tables and functions in public; a project can switch them off.
 const AUTO_GRANT = `
@@ -68,7 +69,7 @@ function template(autoGrant) {
         await db.query("insert into auth.users (id) values ($1)", [id]);
         if (name) await db.query("insert into public.profiles (id, username) values ($1, $2)", [id, name]);
       }
-      for (const sql of [...BEFORE, SOCIAL, LIVE_PRESENCE]) await db.exec(sql);
+      for (const sql of [...BEFORE, SOCIAL, LIVE_PRESENCE, IDLE_PRESENCE]) await db.exec(sql);
       const dump = await db.dumpDataDir("none");
       await db.close();
       return dump;
@@ -124,7 +125,7 @@ const failure = async (promise) => {
   assert.fail("it should have been refused");
 };
 
-test("running 0011 twice changes nothing and raises nothing", async (t) => {
+test("running 0011 (and 0013 after it) twice changes nothing and raises nothing", async (t) => {
   const { db, dm, send, lists } = await database(t);
   const chat = await dm(ALICE, BOB);
   await send(ALICE, chat, "hello");
@@ -139,6 +140,7 @@ test("running 0011 twice changes nothing and raises nothing", async (t) => {
   };
   const before = await snapshot();
   await db.exec(SOCIAL);
+  await db.exec(IDLE_PRESENCE); // 0011 puts back the two functions 0013 replaced
   assert.deepEqual(await snapshot(), before);
   assert.equal((await lists(BOB))[0].unreadCount, 1);
 });
@@ -880,7 +882,7 @@ test("presence", async (t) => {
     assert.equal(list.length, 1);
     return list[0];
   };
-  const offline = { userId: BOB, status: "offline", track: null, roomCode: null, roomTitle: null, updatedAtMs: 0 };
+  const offline = { userId: BOB, status: "offline", idle: false, track: null, roomCode: null, roomTitle: null, updatedAtMs: 0 };
   assert.deepEqual(await bob(), offline);
   await call(BOB, "social_heartbeat", [true]);
   const online = await bob();
@@ -1016,7 +1018,7 @@ test("room_join and room_remove keep their 0009/0002 behaviour", async (t) => {
 
 test("0012: friends hear at once who comes, goes or does something else; nobody hears a plain heartbeat or someone hidden", async (t) => {
   const { db, call, befriend, events } = await database(t);
-  await db.exec(LIVE_PRESENCE); // twice does no harm
+  for (const sql of [LIVE_PRESENCE, IDLE_PRESENCE, IDLE_PRESENCE]) await db.exec(sql); // twice does no harm
   await befriend(ALICE, BOB);
   let seen = 0;
   const heard = async (user = ALICE) => {
@@ -1048,4 +1050,28 @@ test("0012: friends hear at once who comes, goes or does something else; nobody 
   assert.equal(await heard(), 0, "nothing gives a hidden person away");
   assert.equal((await events(CAROL, "presence_changed")).length, 0, "strangers hear nothing");
   assert.deepEqual((await events(ALICE, "presence_changed"))[0], {}, "and it says nothing by itself");
+});
+
+test("0013: idle is online but away: friends hear of it once, and an older app's heartbeat still works", async (t) => {
+  const { db, call, befriend, events } = await database(t);
+  await befriend(ALICE, BOB);
+  const bob = async () => {
+    const [p] = await call(ALICE, "social_friends_presence");
+    return [p.status, p.idle];
+  };
+  const heard = async () => (await events(ALICE, "presence_changed")).length;
+  await call(BOB, "social_heartbeat", [true]);
+  assert.deepEqual(await bob(), ["online", false]);
+  const before = await heard();
+  await call(BOB, "social_heartbeat", [true, null, true]);
+  assert.deepEqual(await bob(), ["online", true]);
+  await call(BOB, "social_heartbeat", [true, null, true]);
+  assert.equal(await heard(), before + 1, "said once");
+  await call(BOB, "social_heartbeat", [true, null]);
+  assert.deepEqual(await bob(), ["online", false], "back");
+  assert.equal(await heard(), before + 2);
+  await call(BOB, "social_heartbeat", [true, null, true]);
+  await call(BOB, "social_update_profile", [null, false, null]);
+  assert.deepEqual(await bob(), ["offline", false], "hidden: not even that");
+  assert.equal((await db.query("select count(*)::int as n from pg_proc where proname = 'social_heartbeat'")).rows[0].n, 1);
 });

@@ -485,6 +485,8 @@ export type SocialRelation = "none" | "friends" | "pending_in" | "pending_out" |
 export interface SocialUserLookup extends SocialPerson { relation: SocialRelation }
 export interface FriendPresence {
   userId: string; status: "offline" | "online" | "listening" | "in_room";
+  /** Online, but away from the computer. */
+  idle: boolean;
   track: Track | null; roomCode: string | null; roomTitle: string | null; updatedAtMs: number;
 }
 export type SocialAttachment =

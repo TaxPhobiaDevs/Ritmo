@@ -6,8 +6,8 @@
  *    expand button, active-first friend avatars (at most two marks: unread top-right,
  *    mini song cover or status dot bottom-right), pointer hover card, and bottom Add Friend.
  * 2. Expanded column (~324px) in the right panel slot: a one-row compact Now Playing
- *    card tinted by its cover sits at the top, with Friends Activity, Chats, and inline
- *    ChatThread below.
+ *    card tinted by its cover sits at the top (its button closes the panel), then one list of
+ *    friends and chats, or the open ChatThread, and Rooms always at the bottom.
  *
  * Privacy: always mounted on desktop, so it never calls ensureSocial() on mount or in
  * an effect — only an explicit button press starts Friends for a new account.
@@ -17,11 +17,9 @@ import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowLeft,
-  ExternalLink,
   Maximize2,
   MessageCircle,
   MoreHorizontal,
-  PanelRightClose,
   PanelRightOpen,
   Pause,
   Play,
@@ -30,7 +28,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { ensureSocial, openChat, watchPresence } from "../../lib/social";
+import { ensureSocial, openChat, showChat, watchPresence } from "../../lib/social";
 import { requireBridge } from "../../lib/bridge";
 import { useSession } from "../../lib/session";
 import { useArtworkPalette } from "../../lib/palette";
@@ -39,18 +37,18 @@ import { shortTitle } from "../../lib/format";
 import { playSource } from "../../lib/recs/playback";
 import { shownTrack, usePlayer } from "../../stores/player";
 import { useRoom } from "../../stores/room";
-import { socialBadge, unreadMessages, useSocial } from "../../stores/social";
+import { socialBadge, useSocial } from "../../stores/social";
 import { useUI } from "../../stores/ui";
-import type { ConversationSummary, FriendEntry, FriendPresence } from "../../types";
+import type { ConversationSummary, FriendEntry, FriendPresence, SocialPerson } from "../../types";
 import { Artwork, Btn, EqBars, ErrorState, IconBtn, ListSkeleton } from "../primitives";
 import { FitText } from "../FitText";
 import { GlassBackdrop, useGlassDrawn } from "../GlassBackdrop";
 import { START_SONG } from "../RightRail";
-import { SegmentedControl } from "../ui/SegmentedControl";
+import { SearchField } from "../ui/Input";
 import { Tooltip } from "../Tooltip";
-import { ChatList } from "../../views/SocialView";
+import { chatTime } from "../../views/SocialView";
 import { ChatThread } from "./ChatThread";
-import { friendAction, friendMenu, join, SocialAvatar } from "./FriendsPanel";
+import { friendAction, friendMenu, join, SocialAvatar, STATUS, statusOf } from "./FriendsPanel";
 
 const STATUS_RANK: Record<FriendPresence["status"], number> = {
   in_room: 0,
@@ -94,10 +92,10 @@ function useDockSocialData() {
   const error = useSocial((s) => s.error);
   const friends = useSocial((s) => s.friends);
   const incoming = useSocial((s) => s.incoming);
+  const outgoing = useSocial((s) => s.outgoing);
   const presence = useSocial((s) => s.presence);
   const conversations = useSocial((s) => s.conversations);
   const badge = useSocial(socialBadge);
-  const unreadTotal = useSocial(unreadMessages);
 
   // Always on screen, so it must not sign anyone in to the server: only the button that starts Friends does (PRIVACY.md).
   const hasFriends = friends.length > 0;
@@ -138,21 +136,18 @@ function useDockSocialData() {
     loading,
     friends: sortedFriends,
     incoming,
+    outgoing,
     presence,
     conversations,
     chatByPeer,
     badge,
-    unreadTotal,
     activeCount,
   };
 }
 
 function statusSummary(presence?: FriendPresence): string {
-  const status = presence?.status ?? "offline";
-  if (status === "in_room") return presence?.roomTitle ? `In Room · ${presence.roomTitle}` : "In a Room";
-  if (status === "listening") return "Listening now";
-  if (status === "online") return "Online";
-  return "Offline";
+  const status = statusOf(presence);
+  return status === "in_room" && presence?.roomTitle ? `In Room · ${presence.roomTitle}` : STATUS[status].label;
 }
 
 function ReconnectingBar() {
@@ -209,7 +204,7 @@ function FriendHoverCard({
       className="z-dropdown surface-sheet rounded-2xl p-2.5 text-left animate-fade-in"
     >
       <div className="flex items-center gap-2.5 min-w-0">
-        <SocialAvatar person={friend} status={status} />
+        <SocialAvatar person={friend} status={statusOf(presence)} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 min-w-0">
             <FitText text={friend.displayName} className="text-[13.5px] font-bold text-ink-hi" />
@@ -289,7 +284,7 @@ function RoomsButton() {
       : "Rooms: listen together";
   const dot = connectionState === "offline" ? "bg-status-danger" : connectionState !== "connected" || sittingOut ? "bg-status-warn" : "bg-status-live";
   return (
-    <div className="shrink-0 flex flex-col items-center pb-1.5 w-full">
+    <div className="shrink-0 pb-3">
       <Tooltip label={label} side="left">
         <button
           type="button"
@@ -310,7 +305,6 @@ function RoomsButton() {
           )}
         </button>
       </Tooltip>
-      <div className="w-7 h-px bg-ink-hi/[0.08] mt-2" />
     </div>
   );
 }
@@ -398,7 +392,7 @@ export function FriendsDockRail() {
         } ${dimmed ? "opacity-55 hover:opacity-100 focus-visible:opacity-100" : ""}`}
       >
         <span className="relative inline-flex">
-          <SocialAvatar person={friend} status={showCornerCover ? "offline" : status} size="lg" />
+          <SocialAvatar person={friend} status={showCornerCover ? "offline" : statusOf(presence)} size="lg" />
           {showCornerCover && track?.thumb && (
             <span
               aria-hidden
@@ -532,15 +526,13 @@ export function FriendsDockRail() {
           <div className="w-7 h-px bg-ink-hi/[0.08] mt-2" />
         </div>
 
-        <RoomsButton />
-
         {/* Friends avatar stack */}
         <div className="edge-fades flex-1 min-h-0 w-full overflow-y-auto no-scrollbar flex flex-col items-center gap-1.5 py-1.5 px-1">
           {renderRailBody()}
         </div>
 
-        {/* Bottom Add Friend control */}
-        <div className="shrink-0 flex flex-col items-center pt-1.5 pb-3 w-full">
+        {/* Add friend, then Rooms: always in sight, only the friends scroll */}
+        <div className="shrink-0 flex flex-col items-center pt-1.5 pb-2 w-full">
           <div className="w-7 h-px bg-ink-hi/[0.08] mb-2" />
           <Tooltip
             label={
@@ -576,6 +568,7 @@ export function FriendsDockRail() {
             </button>
           </Tooltip>
         </div>
+        <RoomsButton />
       </aside>
 
       {hovered && (
@@ -672,7 +665,7 @@ function CompactNowPlayingCard({ onRestore }: { onRestore: () => void }) {
 export function FriendsDockExpanded() {
   const glassDrawn = useGlassDrawn();
   const data = useDockSocialData();
-  const [tab, setTab] = useState<"friends" | "chats">("friends");
+  const [query, setQuery] = useState("");
   const [starting, setStarting] = useState(false);
   const dockChatId = useUI((s) => s.dockChatId);
   const room = useRoom((s) => s.view.state);
@@ -693,79 +686,88 @@ export function FriendsDockExpanded() {
   const respondRequest = (userId: string, accept: boolean) =>
     void friendAction(() => requireBridge().socialRespondFriendRequest(userId, accept), "Couldn't answer the request");
 
-  const activeFriends = data.friends.filter((f) => (data.presence[f.userId]?.status ?? "offline") !== "offline");
-  const offlineFriends = data.friends.filter((f) => (data.presence[f.userId]?.status ?? "offline") === "offline");
+  // Friends and chats are one list: unread first, then who is around, then the latest to write.
+  const rows = useMemo(() => {
+    const isFriend = new Set(data.friends.map((f) => f.userId));
+    const others = data.conversations.filter((c) => !isFriend.has(c.peer.userId)).map((c) => c.peer);
+    const order = (p: SocialPerson): [number, number, number] => {
+      const chat = data.chatByPeer.get(p.userId);
+      return [chat?.unreadCount ? 0 : 1, statusOf(data.presence[p.userId]) === "offline" ? 1 : 0, -(chat?.lastMessageAtMs ?? 0)];
+    };
+    return [...data.friends, ...others]
+      .map((person) => ({ person, isFriend: isFriend.has(person.userId), by: order(person) }))
+      .sort((a, b) => a.by[0] - b.by[0] || a.by[1] - b.by[1] || a.by[2] - b.by[2] || a.person.displayName.localeCompare(b.person.displayName));
+  }, [data.friends, data.conversations, data.chatByPeer, data.presence]);
+  const searchable = rows.length > 8;
+  const needle = searchable ? query.trim().toLowerCase() : "";
+  const shown = needle ? rows.filter(({ person }) => `${person.displayName} @${person.handle ?? ""}`.toLowerCase().includes(needle)) : rows;
 
-  const renderFriendRow = (friend: FriendEntry, dimmed = false) => {
-    const presence = data.presence[friend.userId];
-    const status = presence?.status ?? "offline";
-    const track = presence?.track ?? null;
+  const renderRow = ({ person, isFriend }: (typeof rows)[number]) => {
+    const presence = data.presence[person.userId];
+    const status = statusOf(presence);
+    const track = status === "listening" ? (presence?.track ?? null) : null;
     const roomCode = status === "in_room" ? presence?.roomCode : null;
-    const chat = data.chatByPeer.get(friend.userId);
+    const chat = data.chatByPeer.get(person.userId);
     const unread = chat?.unreadCount ?? 0;
-
-    // Two lines: name, then last message (only when unread) OR song / room / status.
-    const showUnreadLine = unread > 0 && !!chat?.lastMessagePreview;
-    const showSongCover = status === "listening" && !!track;
+    const doing = track ? `${shortTitle(track.title)} · ${track.artist}` : status === "in_room" ? presence?.roomTitle : null;
+    const preview = chat?.lastMessagePreview ?? (doing ? null : "No messages yet");
+    const menu = (x: number, y: number) => friendMenu(person, x, y, roomCode);
 
     return (
       <li
-        key={friend.userId}
+        key={person.userId}
         onContextMenu={(e) => {
+          if (!isFriend) return;
           e.preventDefault();
-          friendMenu(friend, e.clientX, e.clientY, roomCode);
+          menu(e.clientX, e.clientY);
         }}
-        className={`group flex items-center gap-0.5 rounded-xl px-1 hover:bg-ink-hi/[0.06] transition-colors ${
-          dimmed ? "opacity-60 hover:opacity-100" : ""
-        }`}
+        className="group flex items-center gap-0.5 rounded-xl px-1 hover:bg-ink-hi/[0.06] transition-colors"
       >
         <button
           type="button"
-          onClick={() => void openChat(friend.userId)}
-          className="min-w-0 flex-1 flex items-center gap-2 min-h-[54px] py-1.5 px-1 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
+          onClick={() => (isFriend || !chat ? void openChat(person.userId) : showChat(chat.id))}
+          className="min-w-0 flex-1 flex items-center gap-2.5 min-h-[56px] py-1.5 px-1 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
         >
           <span className="sr-only">Message </span>
-          <SocialAvatar person={friend} status={status} />
+          <span aria-hidden className={`inline-flex shrink-0 ${status === "offline" ? "opacity-60" : ""}`}>
+            <SocialAvatar person={person} status={status} />
+          </span>
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[13.5px] font-semibold text-ink-hi truncate leading-tight">
-                {friend.displayName}
+              <span className={`text-[13.5px] font-semibold truncate leading-tight ${status === "offline" && !unread ? "text-ink-hi/75" : "text-ink-hi"}`}>
+                {person.displayName}
               </span>
-              {status === "in_room" && !roomCode && (
-                <span className="shrink-0 text-[10.5px] font-semibold px-1.5 py-0.5 rounded-md bg-status-warn/15 text-status-warn leading-none">
-                  Room
+              {isFriend && (
+                <span
+                  data-status={status}
+                  className="shrink-0 inline-flex items-center gap-1 h-[17px] px-1.5 rounded-full bg-ink-hi/[0.07] text-[10.5px] font-medium text-ink-hi/75 leading-none"
+                >
+                  <span aria-hidden className={`w-1.5 h-1.5 rounded-full ${STATUS[status].dot}`} />
+                  {STATUS[status].label}
                 </span>
               )}
-              {unread > 0 && (
-                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums shrink-0">
-                  {unread > 99 ? "99+" : unread}
-                  <span className="sr-only"> unread</span>
-                </span>
+              {!!chat?.lastMessageAtMs && (
+                <span className="ml-auto shrink-0 text-[11px] text-ink-dim tabular-nums">{chatTime(chat.lastMessageAtMs)}</span>
               )}
             </span>
-
-            {showUnreadLine ? (
-              <span className="block text-[12px] font-medium text-ink-hi/90 truncate leading-tight mt-0.5">
-                {chat!.lastMessagePreview}
+            {preview && (
+              <span className="flex items-center gap-2 mt-0.5">
+                <span className={`min-w-0 flex-1 text-[12px] truncate leading-tight ${unread ? "font-medium text-ink-hi/90" : "text-ink-dim"}`}>{preview}</span>
+                {unread > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold grid place-items-center tabular-nums shrink-0">
+                    {unread > 99 ? "99+" : unread}
+                    <span className="sr-only"> unread</span>
+                  </span>
+                )}
               </span>
-            ) : track && status === "listening" ? (
-              <span className="block text-[12px] truncate leading-tight mt-0.5">
-                <span className="text-ink-hi/80">{shortTitle(track.title)}</span>
-                <span className="text-ink-dim"> · {track.artist}</span>
-              </span>
-            ) : status === "in_room" ? (
-              <span className="block text-[12px] text-ink-hi/75 truncate leading-tight mt-0.5">
-                {presence?.roomTitle ?? "In a Room"}
-              </span>
-            ) : (
-              <span className="block text-[12px] text-ink-dim truncate leading-tight mt-0.5">
-                {status === "online" ? "Online" : "Offline"}
+            )}
+            {doing && (
+              <span className="flex items-center gap-1.5 mt-1">
+                {track && <SquareCover src={track.thumb} className="w-4 h-4" rounded="rounded-[3px]" iconClassName="w-2.5 h-2.5" />}
+                <span className="min-w-0 text-[11.5px] text-ink-hi/75 truncate leading-tight">{doing}</span>
               </span>
             )}
           </span>
-          {showSongCover && track && (
-            <SquareCover src={track.thumb} className="w-8 h-8" rounded="rounded-md" iconClassName="w-3.5 h-3.5" />
-          )}
         </button>
 
         {roomCode && (
@@ -778,16 +780,18 @@ export function FriendsDockExpanded() {
           </button>
         )}
 
-        <IconBtn
-          icon={MoreHorizontal}
-          size="sm"
-          title={`More for ${friend.displayName}`}
-          className="shrink-0 w-6 h-7 rounded-full text-ink-dim hover:text-ink-hi opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            friendMenu(friend, r.left, r.bottom, roomCode);
-          }}
-        />
+        {isFriend && (
+          <IconBtn
+            icon={MoreHorizontal}
+            size="sm"
+            title={`More for ${person.displayName}`}
+            className="shrink-0 w-6 h-7 rounded-full text-ink-dim hover:text-ink-hi opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              menu(r.left, r.bottom);
+            }}
+          />
+        )}
       </li>
     );
   };
@@ -855,28 +859,14 @@ export function FriendsDockExpanded() {
 
     return (
       <>
-        <div className="shrink-0 px-3 pb-2">
-          <SegmentedControl<"friends" | "chats">
-            value={tab}
-            onChange={setTab}
-            options={[
-              { key: "friends", label: "Activity", badge: data.incoming.length },
-              { key: "chats", label: "Chats", badge: data.unreadTotal },
-            ]}
-            ariaLabel="Friends activity or chats"
-            fullWidth
-          />
-        </div>
-
-        <div className="shrink-0 px-3 pb-2">
-          <Btn variant="subtle" icon={Radio} className="w-full h-9" onClick={() => useUI.getState().openRoom()}>
-            {room ? `Open ${room.title || "your Room"}${unreadRoom ? ` · ${unreadRoom} new` : ""}` : "Start a Room"}
-          </Btn>
-        </div>
+        {searchable && (
+          <div className="shrink-0 px-3 pb-2">
+            <SearchField value={query} onChange={setQuery} placeholder="Search friends" aria-label="Search friends" />
+          </div>
+        )}
 
         <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3">
-          {tab === "friends" ? (
-            data.friends.length === 0 && data.incoming.length === 0 ? (
+          {rows.length === 0 && data.incoming.length === 0 && data.outgoing.length === 0 ? (
               <div className="px-3 py-8 text-center space-y-3">
                 <Users className="w-7 h-7 text-ink-dim mx-auto" />
                 <div>
@@ -927,28 +917,35 @@ export function FriendsDockExpanded() {
                   </section>
                 )}
 
-                {activeFriends.length > 0 && (
-                  <section aria-label="Active friends">
-                    {data.incoming.length > 0 && (
-                      <h3 className="px-2 pb-1 text-[12px] font-semibold text-ink-dim">Active</h3>
-                    )}
-                    <ul className="space-y-0.5">{activeFriends.map((f) => renderFriendRow(f, false))}</ul>
-                  </section>
+                {shown.length > 0 && (
+                  <ul aria-label="Friends and chats" className="space-y-0.5">
+                    {shown.map(renderRow)}
+                  </ul>
                 )}
+                {needle && !shown.length && <p className="px-3 py-6 text-center text-[12.5px] text-ink-dim">No matches</p>}
 
-                {offlineFriends.length > 0 && (
-                  <section aria-label="Offline friends" className={activeFriends.length > 0 ? "pt-1" : ""}>
-                    {activeFriends.length > 0 && (
-                      <h3 className="px-2 pb-1 text-[12px] font-semibold text-ink-dim">Offline</h3>
-                    )}
-                    <ul className="space-y-0.5">{offlineFriends.map((f) => renderFriendRow(f, true))}</ul>
+                {data.outgoing.length > 0 && (
+                  <section aria-label="Sent requests" className="px-1 pt-2">
+                    <h3 className="px-1.5 pb-1 text-[12px] font-semibold text-ink-dim">Sent requests</h3>
+                    <ul>
+                      {data.outgoing.map((req) => (
+                        <li key={req.userId} className="flex items-center gap-2.5 px-1 py-1.5">
+                          <SocialAvatar person={req} />
+                          <FitText text={req.displayName} className="min-w-0 flex-1 text-[13.5px] font-semibold text-ink-hi/75" />
+                          <Btn
+                            variant="ghost"
+                            className="h-7 px-2.5 text-[11.5px]"
+                            onClick={() => void friendAction(() => requireBridge().socialRemoveFriend(req.userId), "Couldn't cancel the request")}
+                          >
+                            Cancel
+                          </Btn>
+                        </li>
+                      ))}
+                    </ul>
                   </section>
                 )}
               </div>
-            )
-          ) : (
-            <ChatList openId={dockChatId ?? undefined} />
-          )}
+            )}
         </div>
       </>
     );
@@ -981,7 +978,7 @@ export function FriendsDockExpanded() {
             />
             <SocialAvatar
               person={openConversation.peer}
-              status={data.presence[openConversation.peer.userId]?.status}
+              status={statusOf(data.presence[openConversation.peer.userId])}
             />
             <div className="min-w-0 flex-1">
               <FitText text={openConversation.peer.displayName} className="text-[13.5px] font-bold text-ink-hi" />
@@ -989,18 +986,6 @@ export function FriendsDockExpanded() {
                 {statusSummary(data.presence[openConversation.peer.userId])}
               </div>
             </div>
-            <IconBtn
-              icon={ExternalLink}
-              size="sm"
-              title="Open in Social"
-              onClick={() => useUI.getState().navigate({ name: "social", param: openConversation.id })}
-            />
-            <IconBtn
-              icon={PanelRightClose}
-              size="sm"
-              title="Collapse to dock"
-              onClick={collapse}
-            />
           </div>
           <ChatThread key={openConversation.id} conversation={openConversation} />
         </div>
@@ -1016,39 +1001,26 @@ export function FriendsDockExpanded() {
             )}
             <div className="ml-auto flex items-center gap-0.5">
               {data.signedIn && data.ready && (
-                <>
-                  <IconBtn
-                    icon={UserPlus}
-                    size="sm"
-                    title="Add friend"
-                    onClick={() => useUI.getState().openAddFriend()}
-                  />
-                  <IconBtn
-                    icon={ExternalLink}
-                    size="sm"
-                    title="Open Friends page"
-                    onClick={() => useUI.getState().navigate({ name: "social" })}
-                  />
-                </>
+                <IconBtn
+                  icon={UserPlus}
+                  size="sm"
+                  title="Add friend"
+                  onClick={() => useUI.getState().openAddFriend()}
+                />
               )}
-              <Tooltip label="Collapse to dock" side="left">
-                <button
-                  type="button"
-                  data-dock-collapse=""
-                  aria-label="Collapse friends to dock"
-                  aria-expanded={true}
-                  onClick={collapse}
-                  className="w-8 h-8 rounded-full grid place-items-center text-ink-hi/70 hover:text-ink-hi hover:bg-ink-hi/[0.08] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
-                >
-                  <PanelRightClose className="w-4 h-4" />
-                </button>
-              </Tooltip>
             </div>
           </div>
 
           {renderPanelBody()}
         </div>
       )}
+
+      {/* Rooms: always in sight, only what's above it scrolls */}
+      <div className="shrink-0 px-3 py-2.5 border-t border-ink-hi/[0.08]">
+        <Btn variant="subtle" icon={Radio} className="w-full h-9" onClick={() => useUI.getState().openRoom()}>
+          {room ? `Open ${room.title || "your Room"}${unreadRoom ? ` · ${unreadRoom} new` : ""}` : "Start a Room"}
+        </Btn>
+      </div>
     </aside>
   );
 }

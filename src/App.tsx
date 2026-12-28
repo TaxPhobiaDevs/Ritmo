@@ -362,7 +362,11 @@ export default function App() {
   const viewScrollRef = useRef<HTMLDivElement | null>(null);
   const session = useSession();
   const panelDrop = usePanelDrop();
-  const { isCompact, isMedium } = useViewport();
+  const { isCompact, isMedium, isExpanded } = useViewport();
+  // Friends live in the dock there: whatever leads to their page (a link, Back, a window made wider) opens the dock.
+  useLayoutEffect(() => {
+    if (isExpanded && viewName === "social") useUI.getState().socialToDock();
+  }, [isExpanded, viewName]);
   useTouchContextMenu(isTouch || isMobile);
 
   const [mediumSidebarOpen, setMediumSidebarOpen] = useState(false);

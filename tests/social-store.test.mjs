@@ -68,7 +68,7 @@ test.beforeEach(() => {
 });
 test.afterEach(() => { restore(); mock.timers.reset(); });
 
-async function setup({ session = { mode: "account", kind: "supabase", userId: "acct-a" }, state = "connecting", visible = true } = {}) {
+async function setup({ session = { mode: "account", kind: "supabase", userId: "acct-a" }, state = "connecting", visible = true, heard = {} } = {}) {
   const calls = [];
   const on = { social: () => undefined, link: () => undefined, auth: () => undefined, online: new Set() };
   /** What main answers, by method; a function gets the arguments. */
@@ -96,7 +96,7 @@ async function setup({ session = { mode: "account", kind: "supabase", userId: "a
   });
   globalThis.window = globalThis;
   globalThis.location ??= { search: "" };
-  globalThis.addEventListener = (type, cb) => { if (type === "online") on.online.add(cb); };
+  globalThis.addEventListener = (type, cb) => { if (type === "online") on.online.add(cb); else heard[type] = cb; };
   globalThis.removeEventListener = (type, cb) => { on.online.delete(cb); };
   globalThis.ritmo = bridge;
   const m = await import(`data:text/javascript;base64,${Buffer.from(`${await code}\n// ${Math.random()}`).toString("base64")}`);
@@ -503,6 +503,46 @@ test("heartbeat: only while connected and shown online; the song only while play
   assert.equal(beats().length, n + 1, "hidden from friends: nothing is sent");
   h.stop();
   assert.equal(live.size, 0);
+});
+
+test("ten minutes untouched with nothing playing is idle; touching Ritmo says at once that you're back", async () => {
+  const heard = {};
+  const h = await setup({ heard });
+  const beats = () => h.calls.filter((c) => c[0] === "socialHeartbeat").map((c) => c[3]);
+  await h.connected();
+  heard.pointermove();
+  assert.deepEqual(beats(), [false], "moving about sends nothing by itself");
+  await tick(540_000);
+  assert.ok(beats().every((idle) => !idle));
+  await tick(120_000);
+  assert.equal(beats().at(-1), true);
+  const n = beats().length;
+  heard.keydown();
+  assert.deepEqual(beats().slice(n), [false], "back, once");
+  heard.keydown();
+  assert.equal(beats().length, n + 1);
+  h.m.usePlayer.setState({ queue: [song(1)], index: 0, playing: true });
+  await tick(900_000);
+  assert.equal(beats().at(-1), false, "listening is not idle");
+  h.stop();
+});
+
+test("the desktop shell has no Social page: its links open the dock over the page before it", async () => {
+  const h = await setup();
+  await h.connected();
+  windowWidth(1280);
+  const ui = () => h.m.useUI.getState();
+  ui().navigate({ name: "settings" });
+  ui().navigate({ name: "social" });
+  ui().socialToDock();
+  assert.deepEqual([ui().view.name, h.m.friendsShown(), ui().dockChatId], ["settings", true, null]);
+  ui().navigate({ name: "social", param: CHAT });
+  ui().socialToDock();
+  assert.deepEqual([ui().view.name, ui().dockChatId], ["settings", CHAT]);
+  assert.deepEqual([...ui().navPast, ...ui().navFuture].filter((e) => e.view.name === "social"), [], "Back and Forward don't lead there");
+  ui().socialToDock();
+  assert.equal(ui().view.name, "settings", "elsewhere it does nothing");
+  h.stop();
 });
 
 test("background work that fails sets error and shows no toast", async () => {

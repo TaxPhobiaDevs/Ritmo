@@ -203,6 +203,8 @@ export interface UIState {
   openRoom(): void;
   /** Opens the friends dock into its panel, over the queue or the Room if they are there. */
   openFriends(): void;
+  /** The desktop shell has no Social page: back to the page before it, with the friends panel (and the chat) open. */
+  socialToDock(): void;
   closeFriends(): void;
   /** A chat in the friends panel (opening it), or null for its list. */
   setDockChatId(id: string | null): void;
@@ -480,6 +482,18 @@ export const useUI = create<UIState>((set, get) => ({
   openFriends() {
     usePanelLayout.getState().setFriendsOpen(true);
     set({ rightPanel: "details", rightRailHiddenInRoom: false });
+  },
+
+  socialToDock() {
+    const { view } = get();
+    if (view.name !== "social") return;
+    const pages = (list: UIState["navPast"]): UIState["navPast"] => list.filter((e) => e.view.name !== "social");
+    set({ navPast: pages(get().navPast), navFuture: pages(get().navFuture) });
+    if (get().navPast.length) get().goBack();
+    else get().replaceView({ name: "home" });
+    set({ navFuture: pages(get().navFuture) });
+    if (view.param) get().setDockChatId(view.param);
+    else get().openFriends();
   },
 
   closeFriends() {
