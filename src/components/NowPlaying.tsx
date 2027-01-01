@@ -29,7 +29,7 @@ import { flushSync } from "react-dom";
 import { Airplay, Cast, ChevronDown, Heart, ListPlus, Loader2, MoreHorizontal, Music2, Play, Users } from "lucide-react";
 import { PlayerBar } from "./PlayerBar";
 import { SeekBar } from "./Controls";
-import { SpNext, SpPause, SpPlay, SpPrev, SpRepeat, SpRepeatOne, SpShuffle } from "./SpotifyIcons";
+import { SpNext, SpPause, SpPlay, SpPrev, SpRepeat, SpRepeatOne, SpShuffle, SpSmartShuffle, SpSparkle } from "./SpotifyIcons";
 import { openNativeRoutePicker } from "../lib/audio";
 import { capabilities, isAndroid, isMobile } from "../lib/platform";
 import { useViewport } from "../lib/viewport";
@@ -367,6 +367,7 @@ export function NowPlaying() {
   const sittingOut = useRoom((s) => s.sittingOut);
   const roomCaps = getMyRoomCapabilities(roomView.state, roomView.me);
   const shuffle = usePlayer((s) => s.shuffle);
+  const smartShuffle = usePlayer((s) => s.smartShuffle);
   const repeat = usePlayer((s) => s.repeat);
   const buffering = usePlayer((s) => s.buffering);
   const togglePlayback = usePlayer((s) => s.toggle);
@@ -655,7 +656,14 @@ export function NowPlaying() {
             <div className={`font-display font-bold tracking-tight text-white truncate ${small ? "text-[19px]" : "text-[22px]"}`}>
               {shortTitle(shown.title)}
             </div>
-            <div className={`text-white/65 truncate mt-0.5 ${small ? "text-[14px]" : "text-[16px]"}`}>{shown.artist}</div>
+            <div className={`text-white/65 truncate mt-0.5 flex items-center gap-1.5 ${small ? "text-[14px]" : "text-[16px]"}`}>
+              {shown.smartShuffle && (
+                <span title="Suggested by Smart Shuffle" className="inline-flex shrink-0 text-primary">
+                  <SpSparkle className="w-3.5 h-3.5" />
+                </span>
+              )}
+              <span className="truncate">{shown.artist}</span>
+            </div>
           </div>
           <button
             type="button"
@@ -687,10 +695,10 @@ export function NowPlaying() {
             onClick={toggleShuffle}
             disabled={roomCaps.inRoom}
             aria-pressed={!roomCaps.inRoom && shuffle}
-            aria-label="Toggle Shuffle"
+            aria-label={smartShuffle ? "Disable Smart Shuffle" : shuffle ? "Toggle Shuffle" : "Enable Shuffle"}
             className={modeButton(!roomCaps.inRoom && shuffle)}
           >
-            <SpShuffle />
+            {!roomCaps.inRoom && smartShuffle ? <SpSmartShuffle /> : <SpShuffle />}
           </button>
           <button
             type="button"

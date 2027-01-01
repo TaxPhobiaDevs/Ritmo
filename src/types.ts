@@ -22,6 +22,8 @@ export interface Track {
   episode?: boolean;
   /** Rooms: who added this track to the shared queue (optional, retrocompatible) */
   addedBy?: TrackAttribution;
+  /** Transient queue flag: injected by Smart Shuffle (stripped before saving to library/history). */
+  smartShuffle?: boolean;
 }
 
 export interface TrackAttribution {

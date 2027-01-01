@@ -440,6 +440,7 @@ interface Snapshot {
   index: number;
   position: number;
   shuffle: boolean;
+  smartShuffle?: boolean;
   repeat: RepeatMode;
   playingFrom: string | null;
 }
@@ -447,7 +448,7 @@ interface Snapshot {
 /** The listener's own queue goes aside while in a room. */
 async function setAside(): Promise<void> {
   const p = usePlayer.getState();
-  const snapshot: Snapshot = { queue: p.queue, index: p.index, position: p.position, shuffle: p.shuffle, repeat: p.repeat, playingFrom: p.playingFrom };
+  const snapshot: Snapshot = { queue: p.queue, index: p.index, position: p.position, shuffle: p.shuffle, smartShuffle: p.smartShuffle, repeat: p.repeat, playingFrom: p.playingFrom };
   await requireBridge().roomStash(snapshot);
 }
 
@@ -463,6 +464,7 @@ async function bringBack(): Promise<void> {
       position: Number(s.position) || 0,
       playing: false,
       shuffle: s.shuffle === true,
+      smartShuffle: s.shuffle === true && s.smartShuffle === true,
       repeat: s.repeat === "all" || s.repeat === "one" ? s.repeat : "off",
       playingFrom: typeof s.playingFrom === "string" ? s.playingFrom : null,
       unshuffled: null,
@@ -491,7 +493,8 @@ async function enter(
     useRoom.getState().noteTrackPlayed(view.state?.track ?? null);
     quietly(() => {
       usePlayer.getState().dropAutoplay();
-      usePlayer.setState({ shuffle: false, repeat: "off", unshuffled: null });
+      usePlayer.getState().dropSmartTracks();
+      usePlayer.setState({ shuffle: false, smartShuffle: false, repeat: "off", unshuffled: null });
     });
     const p = usePlayer.getState();
     const mine = p.queue[p.index];

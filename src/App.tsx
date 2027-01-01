@@ -23,6 +23,7 @@ import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { engineBoot } from "./lib/audio";
 import { initAutoplay } from "./lib/autoplay";
+import { initSmartShuffle } from "./lib/smartShuffle";
 import { setAmbientFromArtwork } from "./lib/ambient";
 import { listenForDownloadProgress } from "./lib/downloads";
 import { listenForOpenedFiles } from "./lib/openedFiles";
@@ -520,6 +521,7 @@ export default function App() {
     const boot = (): void => {
       engineBoot();
       initAutoplay();
+      initSmartShuffle();
     };
     if (stores.every((p) => p.hasHydrated())) {
       boot();

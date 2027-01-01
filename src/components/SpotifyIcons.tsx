@@ -32,6 +32,27 @@ export function SpShuffle({ className }: IconProps) {
   );
 }
 
+/* Spotify Smart Shuffle — the Encore shuffle arrows with the 4-point sparkle
+   in the top-left corner, sharing the exact 16-box geometry of SpShuffle. */
+export function SpSmartShuffle({ className }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M13.151.922a.75.75 0 1 0-1.06 1.06L13.109 3H11.16a3.75 3.75 0 0 0-2.873 1.34l-6.173 7.356A2.25 2.25 0 0 1 .39 12.5H0V14h.391a3.75 3.75 0 0 0 2.873-1.34l6.173-7.356a2.25 2.25 0 0 1 1.724-.804h1.947l-1.017 1.018a.75.75 0 0 0 1.06 1.06L15.98 3.75z" />
+      <path d="m7.5 10.723.98-1.167.957 1.14a2.25 2.25 0 0 0 1.724.804h1.947l-1.017-1.018a.75.75 0 1 1 1.06-1.06l2.829 2.828-2.829 2.828a.75.75 0 1 1-1.06-1.06L13.109 13H11.16a3.75 3.75 0 0 1-2.873-1.34l-.787-.938z" />
+      <path d="M3.2.4c.25 1.7 1.1 2.55 2.8 2.8-1.7.25-2.55 1.1-2.8 2.8-.25-1.7-1.1-2.55-2.8-2.8 1.7-.25 2.55-1.1 2.8-2.8z" />
+    </Svg>
+  );
+}
+
+/* Inline 4-point sparkle badge shown beside Smart Shuffle recommendations. */
+export function SpSparkle({ className = "w-3 h-3" }: IconProps) {
+  return (
+    <Svg className={className}>
+      <path d="M8 1c.55 4.2 2.8 6.45 7 7-4.2.55-6.45 2.8-7 7-.55-4.2-2.8-6.45-7-7 4.2-.55 6.45-2.8 7-7z" />
+    </Svg>
+  );
+}
+
 export function SpPrev({ className }: IconProps) {
   return (
     <Svg className={className}>

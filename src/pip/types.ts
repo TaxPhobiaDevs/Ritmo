@@ -25,6 +25,7 @@ export interface PipSnapshot {
   volume: number;
   muted: boolean;
   shuffle: boolean;
+  smartShuffle: boolean;
   repeat: "off" | "all" | "one";
   liked: boolean;
 }

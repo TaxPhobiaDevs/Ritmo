@@ -3,7 +3,8 @@
  * then the songs, each lit by its own cover as the pointer passes. A song dropped on the page is liked
  * (App's panel drop).
  */
-import { Download, FileDown, Heart, ListPlus, MoreHorizontal, Play, Shuffle } from "lucide-react";
+import { Download, FileDown, Heart, ListPlus, MoreHorizontal, Play } from "lucide-react";
+import { SpShuffle, SpSmartShuffle } from "../components/SpotifyIcons";
 import { CollectionHero, HERO_PLAY } from "../components/CollectionHero";
 import { HERO_ROUND } from "../components/PlaylistHero";
 import { TrackList } from "../components/TrackList";
@@ -19,11 +20,19 @@ import { playlistDraft, shareItem } from "../lib/trackActions";
 export function LikedView() {
   const liked = useLibrary((s) => s.liked);
   const navigate = useUI((s) => s.navigate);
+  const playingFrom = usePlayer((s) => s.playingFrom);
+  const shuffleActive = usePlayer((s) => s.shuffle);
+  const smartShuffleActive = usePlayer((s) => s.smartShuffle);
+  const isThisContext = playingFrom === "__liked__";
   const facts = collectionFacts(liked);
   const play = (shuffle: boolean): void => {
     if (!liked.length) return;
-    if (shuffle) usePlayer.setState({ shuffle: true });
-    usePlayer.getState().playQueue(liked, shuffle ? Math.floor(Math.random() * liked.length) : 0, "__liked__");
+    if (shuffle) {
+      if (isThisContext) usePlayer.getState().toggleShuffle();
+      else usePlayer.getState().playShuffled(liked, "__liked__");
+    } else {
+      usePlayer.getState().playQueue(liked, 0, "__liked__");
+    }
   };
 
   return (
@@ -49,8 +58,16 @@ export function LikedView() {
           <Play className="w-5 h-5 fill-current" />
           Play
         </button>
-        <button type="button" className={HERO_ROUND} aria-label="Shuffle" title="Shuffle" disabled={!liked.length} onClick={() => play(true)}>
-          <Shuffle className="w-5 h-5" />
+        <button
+          type="button"
+          className={`${HERO_ROUND} ${isThisContext && shuffleActive ? "!text-primary" : ""}`}
+          aria-label={isThisContext && smartShuffleActive ? "Smart Shuffle" : "Shuffle"}
+          title={isThisContext && smartShuffleActive ? "Smart Shuffle" : isThisContext && shuffleActive ? "Enable Smart Shuffle" : "Shuffle"}
+          aria-pressed={isThisContext && shuffleActive}
+          disabled={!liked.length}
+          onClick={() => play(true)}
+        >
+          {isThisContext && smartShuffleActive ? <SpSmartShuffle className="w-5 h-5" /> : <SpShuffle className="w-5 h-5" />}
         </button>
         <button
           type="button"

@@ -62,6 +62,7 @@ import {
   RefreshCw,
   Repeat2,
   Search,
+  Shuffle,
   SlidersHorizontal,
   SlidersVertical,
   Orbit,
@@ -76,7 +77,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { DOWNLOAD_QUALITY_LABEL, LOUDNESS_LABEL, STREAM_QUALITY_LABEL, useSettings } from "../stores/settings";
+import { DOWNLOAD_QUALITY_LABEL, LOUDNESS_LABEL, SHUFFLE_STYLE_LABEL, STREAM_QUALITY_LABEL, useSettings } from "../stores/settings";
 import { usePanelLayout } from "../stores/panelLayout";
 import { capabilities, isAndroid, isMobile, isWindows } from "../lib/platform";
 import {
@@ -1028,6 +1029,31 @@ function PlaybackPane() {
           title="Skip silence"
           note="Skip the silence at the start and end of songs"
           toggle={{ checked: s.skipSilence, onChange: s.setSkipSilence }}
+        />
+      </Group>
+      <Group title="Shuffle">
+        <Row
+          icon={Shuffle}
+          title="Shuffle mode"
+          note={
+            s.shuffleStyle === "fewer-repeats"
+              ? "Fewer repeats keeps recently played songs and back-to-back artists apart"
+              : "Standard plays your tracks in a purely random order"
+          }
+        >
+          <Choice
+            label="Shuffle mode"
+            value={s.shuffleStyle}
+            options={["fewer-repeats", "standard"] as const}
+            labels={SHUFFLE_STYLE_LABEL}
+            onChange={s.setShuffleStyle}
+          />
+        </Row>
+        <Row
+          icon={Sparkles}
+          title="Include Smart Shuffle in play modes"
+          note="Add a third shuffle state that weaves matching recommendations into your playlists"
+          toggle={{ checked: s.smartShuffleEnabled, onChange: s.setSmartShuffleEnabled }}
         />
       </Group>
       <Group title="Suggestions">

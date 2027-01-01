@@ -47,6 +47,7 @@ export interface DiscordActivityContext {
   /** Track duration in seconds. */
   durationSec: number;
   shuffle?: boolean;
+  smartShuffle?: boolean;
   repeat?: "off" | "all" | "one";
   /** Human-readable context label (e.g. playlist name, "Liked Songs", "Downloads", "Local Music"). */
   contextLabel?: string | null;
@@ -310,6 +311,8 @@ export function buildDiscordActivity(ctx: DiscordActivityContext): DiscordActivi
       smallText = "Paused";
     } else if (ctx.repeat === "one") {
       smallText = "Playing · Repeat one";
+    } else if (ctx.smartShuffle) {
+      smallText = "Playing · Smart Shuffle";
     } else if (ctx.shuffle) {
       smallText = "Playing · Shuffle";
     }

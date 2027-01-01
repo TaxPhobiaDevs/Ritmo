@@ -5,7 +5,8 @@
  * cover as the pointer passes, and a saved song plays on click.
  */
 import type { CSSProperties } from "react";
-import { AlertCircle, Check, Clock3, Download, FolderOpen, Play, RotateCcw, Shuffle, X } from "lucide-react";
+import { AlertCircle, Check, Clock3, Download, FolderOpen, Play, RotateCcw, X } from "lucide-react";
+import { SpShuffle, SpSmartShuffle } from "../components/SpotifyIcons";
 import { downloadMenuItems } from "../lib/trackActions";
 import { useDrag } from "../lib/dnd";
 import { useLibrary, type DownloadItem } from "../stores/library";
@@ -136,10 +137,19 @@ export function DownloadsView() {
   const activeCount = items.filter((i) => i.status === "downloading" || i.status === "queued").length;
   const facts = collectionFacts(saved);
 
+  const playingFrom = usePlayer((s) => s.playingFrom);
+  const shuffleActive = usePlayer((s) => s.shuffle);
+  const smartShuffleActive = usePlayer((s) => s.smartShuffle);
+  const isThisContext = playingFrom === "__downloads__";
+
   const play = (index: number, shuffle = false): void => {
     if (!saved.length) return;
-    if (shuffle) usePlayer.setState({ shuffle: true });
-    usePlayer.getState().playQueue(saved, index, "__downloads__");
+    if (shuffle) {
+      if (isThisContext) usePlayer.getState().toggleShuffle();
+      else usePlayer.getState().playShuffled(saved, "__downloads__");
+    } else {
+      usePlayer.getState().playQueue(saved, index, "__downloads__");
+    }
   };
 
   const openFolder = (): void => {
@@ -176,13 +186,14 @@ export function DownloadsView() {
         </button>
         <button
           type="button"
-          className={HERO_ROUND}
-          aria-label="Shuffle"
-          title="Shuffle"
+          className={`${HERO_ROUND} ${isThisContext && shuffleActive ? "!text-primary" : ""}`}
+          aria-label={isThisContext && smartShuffleActive ? "Smart Shuffle" : "Shuffle"}
+          title={isThisContext && smartShuffleActive ? "Smart Shuffle" : isThisContext && shuffleActive ? "Enable Smart Shuffle" : "Shuffle"}
+          aria-pressed={isThisContext && shuffleActive}
           disabled={!saved.length}
-          onClick={() => play(Math.floor(Math.random() * saved.length), true)}
+          onClick={() => play(0, true)}
         >
-          <Shuffle className="w-5 h-5" />
+          {isThisContext && smartShuffleActive ? <SpSmartShuffle className="w-5 h-5" /> : <SpShuffle className="w-5 h-5" />}
         </button>
         <button type="button" className={HERO_ROUND} aria-label="Open the downloads folder" title="Open folder" onClick={openFolder}>
           <FolderOpen className="w-5 h-5" />

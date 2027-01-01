@@ -3,6 +3,10 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
 import type { MatchLanguage } from "../shared/track-match";
+import type { ShuffleStyle } from "../lib/shuffle";
+
+export type { ShuffleStyle };
+export { SHUFFLE_STYLE_LABEL } from "../lib/shuffle";
 
 export type StreamQuality = "low" | "medium" | "high" | "lossless";
 export type DownloadQuality = "standard" | "high" | "lossless";
@@ -49,6 +53,10 @@ interface SettingsState {
   smartFade: boolean;
   skipSilence: boolean;
   autoplay: boolean;
+  /** Spotify-style shuffle mode: "fewer-repeats" (default) or "standard" (pure Fisher-Yates). */
+  shuffleStyle: ShuffleStyle;
+  /** Include Smart Shuffle as the 3rd state on the Shuffle toggle for eligible playlists. */
+  smartShuffleEnabled: boolean;
   /** 0.5..2 — persisted playback speed (pitch-preserving) */
   playbackSpeed: number;
   /** Audio output device (setSinkId). "" follows the system default. */
@@ -117,6 +125,8 @@ interface SettingsState {
   setSmartFade(v: boolean): void;
   setSkipSilence(v: boolean): void;
   setAutoplay(v: boolean): void;
+  setShuffleStyle(style: ShuffleStyle): void;
+  setSmartShuffleEnabled(v: boolean): void;
   setPlaybackSpeed(v: number): void;
   setAudioSinkId(sinkId: string): void;
   setEqEnabled(v: boolean): void;
@@ -169,6 +179,8 @@ export const useSettings = create<SettingsState>()(
       // On for new installs. Existing installs keep their stored value and
       // get a one-time offer when their queue first runs out (lib/autoplay).
       autoplay: true,
+      shuffleStyle: "fewer-repeats",
+      smartShuffleEnabled: true,
       playbackSpeed: 1,
       audioSinkId: "",
       eqEnabled: false,
@@ -217,6 +229,8 @@ export const useSettings = create<SettingsState>()(
       setSmartFade: (smartFade) => set({ smartFade }),
       setSkipSilence: (skipSilence) => set({ skipSilence }),
       setAutoplay: (autoplay) => set({ autoplay }),
+      setShuffleStyle: (shuffleStyle) => set({ shuffleStyle }),
+      setSmartShuffleEnabled: (smartShuffleEnabled) => set({ smartShuffleEnabled }),
       setPlaybackSpeed: (playbackSpeed) => set({ playbackSpeed: Math.min(2, Math.max(0.5, playbackSpeed)) }),
       setAudioSinkId: (audioSinkId) => set({ audioSinkId }),
       setEqEnabled: (eqEnabled) => set({ eqEnabled }),
