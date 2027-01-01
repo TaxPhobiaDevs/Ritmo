@@ -63,7 +63,7 @@ async function loadRpcChannels() {
         readLocalArtThumb: () => null, readArtFile: () => null, resetLocalLibrary: async () => {},
         openedFiles: () => [], forgetOpenedFile: () => [], openFiles: async () => ({ tracks: [], unplayable: [] }),
       };
-      if (name === "./services/canvas") return { canvasFor: async () => null, artistArtworkFor: async () => null };
+      if (name === "./services/canvas") return { canvasFor: async () => null, albumCanvasFor: async () => null, artistArtworkFor: async () => null };
       if (name === "./services/stats") return {
         initStats() {}, flushSync() {}, resetStats() {}, reloadStore() {},
         noteTrackStart() {}, recordListening() {}, summary: () => ({}),

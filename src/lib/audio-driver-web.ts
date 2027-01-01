@@ -35,16 +35,34 @@ function calcPeakDb(ctx: BaseAudioContext, bands: readonly number[], gains: numb
 }
 
 /**
- * Two faults of WebKitGTK's player (Linux), both reproducible with a bare <audio> element:
+ * Three faults of WebKitGTK's player (Linux), all reproducible with a bare <audio> element:
  * - A position set before the file's metadata is in leaves mp3 and opus stuck there: "playing", clock
  *   still, no sound. So it's held back until the metadata arrives.
  * - Played again after its end, an element fires "waiting" and never "canplay", though it plays. So once
  *   the clock moves on by itself, it gets its "canplay".
+ * - GStreamer's playbin3/pipewiresink can ignore or reset volume changes set before pipeline readiness
+ *   (and ignores el.volume entirely once createMediaElementSource is attached). Volume is therefore
+ *   driven through per-deck Web Audio GainNodes on Linux, with a fallback re-apply on metadata/playing.
  */
-function steadyWebKitGtk(el: HTMLAudioElement): { at(): number | null; drop(): void; seek(t: number): void } {
+function steadyWebKitGtk(
+  el: HTMLAudioElement,
+  usesGainNode: () => boolean,
+): {
+  at(): number | null;
+  drop(): void;
+  seek(t: number): void;
+  rememberFallbackVolume(v: number | null): void;
+} {
   let held: number | null = null;
   let waitingAt: number | null = null;
+  let fallbackVol: number | null = null;
+  const reapplyFallbackVolume = (): void => {
+    if (!usesGainNode() && fallbackVol !== null && el.volume !== fallbackVol) {
+      el.volume = fallbackVol;
+    }
+  };
   el.addEventListener("loadedmetadata", () => {
+    reapplyFallbackVolume();
     if (held === null) return;
     const t = held;
     held = null;
@@ -55,7 +73,10 @@ function steadyWebKitGtk(el: HTMLAudioElement): { at(): number | null; drop(): v
   };
   el.addEventListener("emptied", settled);
   el.addEventListener("canplay", settled);
-  el.addEventListener("playing", settled);
+  el.addEventListener("playing", () => {
+    settled();
+    reapplyFallbackVolume();
+  });
   const waiting = (): void => {
     waitingAt = el.currentTime;
   };
@@ -78,11 +99,25 @@ function steadyWebKitGtk(el: HTMLAudioElement): { at(): number | null; drop(): v
         el.currentTime = t;
       }
     },
+    rememberFallbackVolume(v) {
+      fallbackVol = v;
+    },
   };
 }
 
-function wrapElement(id: 0 | 1, el: HTMLAudioElement): AudioDeckHandle {
-  const gtk = typeof window !== "undefined" && window.ritmo?.platform === "linux" ? steadyWebKitGtk(el) : null;
+interface DeckVolumeBinding {
+  get(id: 0 | 1, el: HTMLAudioElement): number;
+  set(id: 0 | 1, el: HTMLAudioElement, v: number): void;
+  beforePlay(id: 0 | 1): void;
+  afterPause(id: 0 | 1): void;
+  usesGainNode(): boolean;
+}
+
+function wrapElement(id: 0 | 1, el: HTMLAudioElement, binding: DeckVolumeBinding): AudioDeckHandle {
+  const gtk =
+    typeof window !== "undefined" && window.ritmo?.platform === "linux"
+      ? steadyWebKitGtk(el, binding.usesGainNode)
+      : null;
   return {
     id,
     get src(): string {
@@ -94,10 +129,13 @@ function wrapElement(id: 0 | 1, el: HTMLAudioElement): AudioDeckHandle {
       el.src = url;
     },
     get volume(): number {
-      return el.volume;
+      return binding.get(id, el);
     },
     set volume(v: number) {
-      el.volume = v;
+      const clamped = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+      binding.set(id, el, clamped);
+      if (!binding.usesGainNode()) gtk?.rememberFallbackVolume(clamped);
+      else gtk?.rememberFallbackVolume(null);
     },
     get currentTime(): number {
       return gtk?.at() ?? el.currentTime;
@@ -148,15 +186,18 @@ function wrapElement(id: 0 | 1, el: HTMLAudioElement): AudioDeckHandle {
       return -1;
     },
     play(): Promise<void> {
+      binding.beforePlay(id);
       return el.play();
     },
     pause(): void {
       el.pause();
+      binding.afterPause(id);
     },
     clearSource(): void {
       gtk?.drop();
       try {
         el.pause();
+        binding.afterPause(id);
         el.removeAttribute("src");
         el.load();
       } catch {
@@ -176,30 +217,54 @@ function wrapElement(id: 0 | 1, el: HTMLAudioElement): AudioDeckHandle {
 
 export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] }): AudioDeckDriver {
   const eqBands = opts?.eqBands ?? DEFAULT_EQ_BANDS;
+  const isLinuxWebKit = typeof window !== "undefined" && window.ritmo?.platform === "linux";
 
   const mk = (): HTMLAudioElement => {
     const a = new Audio();
     a.preload = "auto";
-    // CORS mode, so the EQ graph can read the proxy's audio: a no-cors
+    // CORS mode, so the EQ / Linux gain graph can read the proxy's audio: a no-cors
     // cross-origin source feeds Web Audio silence. The proxy answers
     // Access-Control-Allow-Origin: * on every route.
     a.crossOrigin = "anonymous";
     return a;
   };
   const elements: [HTMLAudioElement, HTMLAudioElement] = [mk(), mk()];
-  const decks: [AudioDeckHandle, AudioDeckHandle] = [wrapElement(0, elements[0]), wrapElement(1, elements[1])];
+  const deckVolumes: [number, number] = [1, 1];
+  const playingDecks: [boolean, boolean] = [false, false];
 
   let eqCtx: AudioContext | null = null;
+  let deckGains: [GainNode, GainNode] | null = null;
   let eqFilters: BiquadFilterNode[] = [];
   let eqLimiter: DynamicsCompressorNode | null = null;
   let eqPreGain: GainNode | null = null;
+  let eqMakeup: GainNode | null = null;
+  let eqRouted = false;
   let lastSinkId = "";
   let currentPeakDb = 0;
+  let suspendTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelPendingSuspend = (): void => {
+    if (suspendTimer !== null) {
+      clearTimeout(suspendTimer);
+      suspendTimer = null;
+    }
+  };
+
+  const applyGainValue = (gainNode: GainNode, value: number): void => {
+    const param = gainNode.gain;
+    if (eqCtx && eqCtx.state === "running" && typeof param.setTargetAtTime === "function") {
+      const t = eqCtx.currentTime;
+      if (typeof param.cancelScheduledValues === "function") param.cancelScheduledValues(t);
+      param.setTargetAtTime(value, t, value === 0 ? 0.005 : 0.012);
+    } else {
+      param.value = value;
+    }
+  };
 
   const applySinkInternal = async (sinkId: string): Promise<void> => {
     const target = sinkId || "";
     lastSinkId = target;
-    // Once the EQ graph owns the decks, the element sinks are bypassed: the
+    // Once the Web Audio graph owns the decks, the element sinks are bypassed: the
     // context's own sink is the one that reaches the speakers.
     if (eqCtx) {
       const ctx = eqCtx as AudioContext & { sinkId?: string; setSinkId?: (id: string) => Promise<void> };
@@ -231,51 +296,166 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
     }
   };
 
+  /**
+   * Builds the shared Web Audio graph. On Linux, per-deck GainNodes own volume so
+   * playback never depends on WebKitGTK/GStreamer's broken playbin3/pipewiresink
+   * stream-volume or MediaElementAudioSourceNode volume passthrough.
+   */
+  const ensureGraph = (wantEq: boolean, makeupCancelDb = 0): boolean => {
+    if (typeof AudioContext === "undefined") return false;
+    if (!eqCtx) {
+      try {
+        // "interactive" keeps WebKitGTK's GStreamer AudioDestination ring buffer small (~10-30ms);
+        // "playback" allocates a 1-2s ring buffer that delays play, pause, and volume changes.
+        const ctx = isLinuxWebKit ? new AudioContext({ latencyHint: "interactive" }) : new AudioContext();
+        eqCtx = ctx;
+        if (isLinuxWebKit) {
+          const g0 = ctx.createGain();
+          const g1 = ctx.createGain();
+          g0.gain.value = deckVolumes[0];
+          g1.gain.value = deckVolumes[1];
+          deckGains = [g0, g1];
+          ctx.createMediaElementSource(elements[0]).connect(g0);
+          ctx.createMediaElementSource(elements[1]).connect(g1);
+          // Keep native element volume at 1.0 so GainNodes have sole control.
+          elements[0].volume = 1;
+          elements[1].volume = 1;
+          g0.connect(ctx.destination);
+          g1.connect(ctx.destination);
+          eqRouted = false;
+        }
+        void applySinkInternal(lastSinkId);
+      } catch {
+        eqCtx = null;
+        deckGains = null;
+        return false;
+      }
+    }
+
+    if (wantEq && eqFilters.length === 0) {
+      const ctx = eqCtx;
+      // A limiter instead of a fixed preamp: a preamp pulled the whole signal
+      // down by the largest boost, so every boost made playback quieter. Auto
+      // headroom only lowers the level when a boost would clip at this volume.
+      eqLimiter = ctx.createDynamicsCompressor();
+      eqLimiter.threshold.value = LIMIT_THRESHOLD_DB;
+      eqLimiter.knee.value = 0;
+      eqLimiter.ratio.value = LIMIT_RATIO;
+      eqLimiter.attack.value = 0.002;
+      eqLimiter.release.value = 0.15;
+      eqMakeup = ctx.createGain();
+      eqMakeup.gain.value = Math.pow(10, -makeupCancelDb / 20);
+      eqPreGain = ctx.createGain();
+      eqFilters = eqBands.map((freq, i) => {
+        const f = ctx.createBiquadFilter();
+        f.type = i === 0 ? "lowshelf" : i === eqBands.length - 1 ? "highshelf" : "peaking";
+        f.frequency.value = freq;
+        f.Q.value = 1.41; // one-octave bands
+        return f;
+      });
+      for (let i = 1; i < eqFilters.length; i++) eqFilters[i - 1].connect(eqFilters[i]);
+      eqFilters[eqFilters.length - 1].connect(eqPreGain);
+      eqPreGain.connect(eqLimiter);
+      eqLimiter.connect(eqMakeup);
+      eqMakeup.connect(ctx.destination);
+
+      if (deckGains) {
+        for (const g of deckGains) {
+          g.disconnect();
+          g.connect(eqFilters[0]);
+        }
+      } else {
+        for (const e of elements) ctx.createMediaElementSource(e).connect(eqFilters[0]);
+      }
+      eqRouted = true;
+    } else if (deckGains && eqFilters.length > 0 && wantEq !== eqRouted) {
+      for (const g of deckGains) {
+        g.disconnect();
+        g.connect(wantEq ? eqFilters[0] : eqCtx.destination);
+      }
+      eqRouted = wantEq;
+    }
+    return true;
+  };
+
+  const binding: DeckVolumeBinding = {
+    get(id, el) {
+      if (isLinuxWebKit && deckGains) return deckVolumes[id];
+      return el.volume;
+    },
+    set(id, el, v) {
+      deckVolumes[id] = v;
+      if (isLinuxWebKit && deckGains) {
+        applyGainValue(deckGains[id], v);
+        if (el.volume !== 1) el.volume = 1;
+      } else {
+        el.volume = v;
+      }
+    },
+    beforePlay(id) {
+      playingDecks[id] = true;
+      if (!isLinuxWebKit) return;
+      cancelPendingSuspend();
+      ensureGraph(false);
+      if (deckGains) applyGainValue(deckGains[id], deckVolumes[id]);
+      if (eqCtx?.state === "suspended") void eqCtx.resume().catch(() => undefined);
+    },
+    afterPause(id) {
+      playingDecks[id] = false;
+      if (!isLinuxWebKit) return;
+      if (deckGains && eqCtx) {
+        // Short micro-ramp (~6ms) silences audio immediately without a DC step click/pop.
+        const param = deckGains[id].gain;
+        const t = eqCtx.currentTime;
+        if (typeof param.cancelScheduledValues === "function") param.cancelScheduledValues(t);
+        if (typeof param.setTargetAtTime === "function") {
+          param.setTargetAtTime(0, t, 0.0025);
+        } else if (typeof param.setValueAtTime === "function") {
+          param.setValueAtTime(0, t);
+        } else {
+          param.value = 0;
+        }
+      }
+      // Debounce AudioContext.suspend() so rapid track skipping never races
+      // suspend() against resume() on PipeWire/GStreamer (which causes stale-buffer beeps).
+      cancelPendingSuspend();
+      if (!playingDecks[0] && !playingDecks[1] && eqCtx?.state === "running" && typeof eqCtx.suspend === "function") {
+        suspendTimer = setTimeout(() => {
+          suspendTimer = null;
+          if (!playingDecks[0] && !playingDecks[1] && eqCtx?.state === "running") {
+            void eqCtx.suspend().catch(() => undefined);
+          }
+        }, 350);
+      }
+    },
+    usesGainNode() {
+      return isLinuxWebKit && deckGains !== null;
+    },
+  };
+
+  const decks: [AudioDeckHandle, AudioDeckHandle] = [
+    wrapElement(0, elements[0], binding),
+    wrapElement(1, elements[1], binding),
+  ];
+
   return {
     kind: "web",
     decks,
 
     applyEq(cfg: EqConfig): void {
-      if (!eqCtx) {
-        if (!cfg.enabled) return;
-        const ctx = new AudioContext();
-        eqCtx = ctx;
-        // A limiter instead of a fixed preamp: a preamp pulled the whole signal
-        // down by the largest boost, so every boost made playback quieter. Auto
-        // headroom only lowers the level when a boost would clip at this volume.
-        eqLimiter = ctx.createDynamicsCompressor();
-        eqLimiter.threshold.value = LIMIT_THRESHOLD_DB;
-        eqLimiter.knee.value = 0;
-        eqLimiter.ratio.value = LIMIT_RATIO;
-        eqLimiter.attack.value = 0.002;
-        eqLimiter.release.value = 0.15;
-        const makeup = ctx.createGain();
-        makeup.gain.value = Math.pow(10, -cfg.makeupCancelDb / 20);
-        eqPreGain = ctx.createGain();
-        eqFilters = eqBands.map((freq, i) => {
-          const f = ctx.createBiquadFilter();
-          f.type = i === 0 ? "lowshelf" : i === eqBands.length - 1 ? "highshelf" : "peaking";
-          f.frequency.value = freq;
-          f.Q.value = 1.41; // one-octave bands
-          return f;
-        });
-        for (const e of elements) ctx.createMediaElementSource(e).connect(eqFilters[0]);
-        for (let i = 1; i < eqFilters.length; i++) eqFilters[i - 1].connect(eqFilters[i]);
-        eqFilters[eqFilters.length - 1].connect(eqPreGain);
-        eqPreGain.connect(eqLimiter);
-        eqLimiter.connect(makeup);
-        makeup.connect(ctx.destination);
-        void applySinkInternal(lastSinkId);
-      }
+      if (!eqCtx && !cfg.enabled) return;
+      if (!ensureGraph(cfg.enabled, cfg.makeupCancelDb) || !eqCtx) return;
       const gains = cfg.enabled ? cfg.gains : [];
       const t = eqCtx.currentTime;
-      eqFilters.forEach((f, i) => f.gain.setTargetAtTime(gains[i] ?? 0, t, 0.02));
-      currentPeakDb = calcPeakDb(eqCtx, eqBands, gains);
+      if (eqFilters.length > 0) {
+        eqFilters.forEach((f, i) => f.gain.setTargetAtTime(gains[i] ?? 0, t, 0.02));
+      }
+      currentPeakDb = eqFilters.length > 0 ? calcPeakDb(eqCtx, eqBands, gains) : 0;
       if (eqPreGain) {
         const db = cfg.autoHeadroom ? cfg.headroomDb : 0;
         eqPreGain.gain.setTargetAtTime(Math.pow(10, -db / 20), t, 0.05);
       }
-      if (eqCtx.state === "suspended") void eqCtx.resume();
+      if (eqCtx.state === "suspended") void eqCtx.resume().catch(() => undefined);
     },
 
     computeEqPeakDb(gains: number[]): number {
@@ -294,7 +474,7 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
     },
 
     resumeContext(): void {
-      if (eqCtx?.state === "suspended") void eqCtx.resume();
+      if (eqCtx?.state === "suspended") void eqCtx.resume().catch(() => undefined);
     },
 
     dispose(): void {
@@ -302,9 +482,12 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
       if (eqCtx) {
         void eqCtx.close().catch(() => undefined);
         eqCtx = null;
+        deckGains = null;
         eqFilters = [];
         eqLimiter = null;
         eqPreGain = null;
+        eqMakeup = null;
+        eqRouted = false;
       }
     },
   };

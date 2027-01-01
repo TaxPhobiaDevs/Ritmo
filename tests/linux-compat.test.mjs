@@ -252,3 +252,11 @@ test("the stylesheets disable live backdrop-filter on Linux and avoids universal
   assert.match(css, /html\.platform-linux[\s\S]*backdrop-filter:\s*none\s*!important/);
   assert.doesNotMatch(css, /html\[data-visual-visible="false"\]\s*\*/);
 });
+
+test("Linux 3D onboarding cylinder avoids mask-image on perspective host and avatar avoids filter transition", () => {
+  const css = fs.readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  const topBar = fs.readFileSync(new URL("../src/components/TopBar.tsx", import.meta.url), "utf8");
+  assert.match(css, /html\.platform-linux\s+\.ob-stage-in[\s\S]*mask-image:\s*none/);
+  assert.match(css, /html\.platform-linux\s+\.ob-stage::after/);
+  assert.doesNotMatch(topBar, /transition-\[filter\]/);
+});

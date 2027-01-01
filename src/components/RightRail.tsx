@@ -36,6 +36,8 @@ import type { Track } from "../types";
 import { playSource } from "../lib/recs/playback";
 import { GlassBackdrop, useGlassDrawn } from "./GlassBackdrop";
 import { DitherGlow } from "./DitherGlow";
+import { useCanvas } from "../lib/canvas";
+import { AnimatedArtworkOverlay } from "./AnimatedArtwork";
 
 interface QueueAuthor {
   userId: string;
@@ -556,6 +558,9 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
 
 function DetailsBody() {
   const track = usePlayer(shownTrack);
+  const playing = usePlayer((s) => s.playing);
+  const nowPlayingOpen = useUI((s) => s.nowPlayingOpen);
+  const canvas = useCanvas(track ?? null);
   const { artistImage } = useArtistImage(track);
   const detailsDrag = useDrag({ track: track ?? { id: "", title: "", artist: "", duration: 0, thumb: "" } });
 
@@ -568,16 +573,44 @@ function DetailsBody() {
           playlist. The whole header (art, title, artist) shares one drag
           origin so every pixel behaves the same. */}
       <div {...detailsDrag.props} className={detailsDrag.dragging ? "opacity-40" : ""}>
-        <Artwork
-          key={track.id}
-          src={track.thumb}
-          className="w-full aspect-square rounded-xl shadow-elev animate-art-in"
-          iconClassName="w-10 h-10"
-          alt=""
-        />
+        <div className="rail-cover-wrap relative isolate w-full aspect-square">
+          {track.thumb && (
+            <img
+              key={`rrglow-${track.id}`}
+              aria-hidden="true"
+              src={upgradeArtwork(track.thumb, 600)}
+              alt=""
+              draggable={false}
+              className="rail-cover-glow animate-fade-in"
+            />
+          )}
+          {canvas && (
+            <div className="rail-cover-glow-video" aria-hidden="true">
+              <AnimatedArtworkOverlay
+                clip={canvas}
+                active={playing && !nowPlayingOpen}
+                pauseOffscreen
+                unclipped
+                videoClassName="blur-[22px] saturate-[1.8] brightness-[1.35] scale-[1.04]"
+              />
+            </div>
+          )}
+          <div className="relative z-10 w-full h-full rounded-xl overflow-hidden shadow-elev bg-black/40 isolate">
+            <Artwork
+              key={track.id}
+              src={track.thumb}
+              rounded="rounded-none"
+              className="w-full h-full animate-art-in"
+              iconClassName="w-10 h-10"
+              alt=""
+            />
+            <AnimatedArtworkOverlay clip={canvas} active={playing && !nowPlayingOpen} pauseOffscreen />
+            <div className="pointer-events-none absolute inset-0 z-[2] rounded-xl art-hairline" />
+          </div>
+        </div>
 
         {/* Title + artist directly under the art. */}
-        <div className="px-0.5 mt-2.5 animate-meta-in" key={`rrmeta-${track.id}`}>
+        <div className="relative z-10 px-0.5 mt-2.5 animate-meta-in" key={`rrmeta-${track.id}`}>
           <div className="text-[24px] font-extrabold tracking-[-0.5px] text-ink-hi leading-tight [overflow-wrap:anywhere]" title={track.title}>
             {shortTitle(track.title)}
           </div>
@@ -586,7 +619,9 @@ function DetailsBody() {
         </div>
       </div>
 
-      <AboutArtistCard track={track} fallbackImage={artistImage ?? track.thumb ?? null} />
+      <div className="relative z-10">
+        <AboutArtistCard track={track} fallbackImage={artistImage ?? track.thumb ?? null} />
+      </div>
     </div>
   );
 }

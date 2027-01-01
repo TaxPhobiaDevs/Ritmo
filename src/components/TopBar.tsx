@@ -120,21 +120,32 @@ function Avatar({ onClick, active }: { onClick: () => void; active?: boolean }) 
   const { color, letter } = avatarFor(mode, avatarSeed({ username, email, userId }), shownName({ mode, username, displayName }));
   return (
     // isolate: the photo's glow sits behind the button, never behind the bar.
-    <span className="avatar-wrap relative isolate grid place-items-center">
+    <span className="avatar-wrap group relative isolate grid place-items-center">
       {photo && <img aria-hidden src={photo} alt="" draggable={false} className="avatar-glow" />}
       <button
         onClick={onClick}
         title={active ? "Close settings" : "Settings"}
         aria-label={active ? "Close settings" : "Settings"}
-        className={`w-11 h-11 rounded-full grid place-items-center select-none ${
+        className={`relative z-10 w-11 h-11 rounded-full grid place-items-center select-none ${
           // A photo is the whole button, nothing round it; the letter sits in its soft circle.
+          // Avoid CSS filter transitions on a rounded-full overflow-hidden button (breaks circular clipping in WebKitGTK).
           photo
-            ? `overflow-hidden transition-[filter] hover:brightness-110 ${active ? "brightness-110" : ""}`
+            ? "overflow-hidden"
             : `transition-colors ${active ? "bg-ink-hi/[0.16]" : "bg-ink-hi/[0.10] hover:bg-ink-hi/[0.16]"}`
         }`}
       >
         {photo ? (
-          <img src={photo} alt="" draggable={false} className="h-full w-full object-cover" />
+          <>
+            <img src={photo} alt="" draggable={false} className="h-full w-full rounded-full object-cover" />
+            <span
+              aria-hidden
+              className={`pointer-events-none absolute inset-0 rounded-full transition-colors duration-150 ${
+                active
+                  ? "bg-white/[0.14] ring-1 ring-inset ring-white/30"
+                  : "bg-white/0 group-hover:bg-white/[0.12] group-hover:ring-1 group-hover:ring-inset group-hover:ring-white/25"
+              }`}
+            />
+          </>
         ) : (
           <span
             className="grid h-8 w-8 place-items-center rounded-full text-[15px] font-semibold leading-none text-black/85"

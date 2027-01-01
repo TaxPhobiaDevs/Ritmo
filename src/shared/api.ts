@@ -202,6 +202,7 @@ export interface RitmoApi {
   localArtBytes: (thumb: string) => Promise<any>;
   remoteArtBytes: (url: string) => Promise<any>;
   getCanvas: (q: { title: string; artist: string; album?: string }) => Promise<any>;
+  getAlbumCanvas?: (q: { album: string; artist: string }) => Promise<any>;
   getArtistArtwork: (name: string, animate: boolean) => Promise<ArtistArtwork | null>;
 
   // Updates

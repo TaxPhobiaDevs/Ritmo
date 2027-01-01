@@ -322,6 +322,7 @@ export function createTauriApi(runtime?: InjectedRuntime): RitmoApi {
     localArtBytes: async (thumb: string) => base64ToBytes(await sidecar("library:artbytes", thumb)),
     remoteArtBytes: async (url: string) => base64ToBytes(await sidecar("art:remoteBytes", url)),
     getCanvas: (q: { title: string; artist: string; album?: string }) => sidecar("canvas:get", q),
+    getAlbumCanvas: (q: { album: string; artist: string }) => sidecar("canvas:album", q),
     getArtistArtwork: (name: string, animate: boolean): Promise<ArtistArtwork | null> =>
       sidecar("canvas:artistArtwork", name, animate),
 

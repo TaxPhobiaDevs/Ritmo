@@ -10,7 +10,7 @@
  */
 import { useEffect, useState } from "react";
 import { DitherGlow } from "./DitherGlow";
-import { SURFACE } from "../lib/ditherGlow";
+import { ditherGlowSupported, SURFACE } from "../lib/ditherGlow";
 import { glowBrightness } from "../lib/coverColor";
 import { useCoverRead } from "../lib/palette";
 import { usePlayer } from "../stores/player";
@@ -29,7 +29,7 @@ interface Layer {
  * The band's fade down the panel (1, .78 at 30%, .36 at 62%, 0), drawn into the glow itself: a CSS mask
  * would step one shade at a time. In the art's own box, which overhangs the band by 30% on each side.
  */
-const FADE = ([[0, 1], [0.3, 0.78], [0.62, 0.36], [1, 0]] as const).map(([y, a]) => [(0.3 + y) / 1.6, a] as const);
+const FADE = ([[0, 0.96], [0.28, 0.72], [0.56, 0.34], [0.82, 0.1], [1, 0]] as const).map(([y, a]) => [(0.3 + y) / 1.6, a] as const);
 
 function GlowLayer({ url, out }: { url: string; out: boolean }) {
   // A light cover glows dimmer, so white text on it stays readable.
@@ -38,7 +38,7 @@ function GlowLayer({ url, out }: { url: string; out: boolean }) {
     <DitherGlow
       className={`cover-glow-art${out ? " cover-glow-out" : ""}`}
       clip="parent"
-      spec={{ src: url, blur: 90, saturate: 1.6, brightness, fit: "fill", fade: FADE, opacity: 0.9, base: SURFACE }}
+      spec={{ src: url, blur: 180, saturate: 1.65, brightness, fit: "cover", fade: FADE, opacity: 0.9, base: SURFACE }}
     />
   );
 }
@@ -83,10 +83,14 @@ export function CoverGlow() {
     collectionHero
   )
     return null;
+  // In CSS fallback mode (Linux WebKitGTK), layers are semi-transparent rather than opaque over
+  // SURFACE, so fading out the superseded layer prevents double-stacked saturation snapping down
+  // when it unmounts at GLOW_FADE_MS.
+  const crossfadeOut = !ditherGlowSupported();
   return (
-    <div aria-hidden className="cover-glow pointer-events-none absolute inset-x-0 top-0 h-[360px]">
-      {layers.map((layer) => (
-        <GlowLayer key={layer.id} url={layer.url} out={!url} />
+    <div aria-hidden className="cover-glow pointer-events-none absolute inset-x-0 top-0 h-[440px]">
+      {layers.map((layer, idx) => (
+        <GlowLayer key={layer.id} url={layer.url} out={!url || (crossfadeOut && idx < layers.length - 1)} />
       ))}
     </div>
   );

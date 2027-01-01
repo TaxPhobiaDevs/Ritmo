@@ -404,24 +404,37 @@ async function appleCanvas(title: string, artist: string, album?: string): Promi
   ranked.sort((x, y) => y.score - x.score);
 
   const tried = new Set<string>();
-  for (const { song, hit } of ranked) {
-    // The last word, as on every source: the same title, and the same album when both sides know it.
-    if (normalizeForMatch(hit.name) !== normalizeForMatch(title)) continue;
-    if (album && hit.albumName && albumKey(hit.albumName) !== albumKey(album)) continue;
+  const tryHit = async (song: any): Promise<CanvasHit | null> => {
     let video = song?.attributes?.editorialVideo;
     if (!video) {
       // Not every hit expands its album, but the song's web address always ends in the album's id.
       const id = song?.relationships?.albums?.data?.[0]?.id ?? /\/album\/[^/?]+\/(\d+)/.exec(String(song?.attributes?.url ?? ""))?.[1];
-      if (typeof id !== "string" || !/^\d+$/.test(id) || tried.has(id)) continue;
+      if (typeof id !== "string" || !/^\d+$/.test(id) || tried.has(id)) return null;
       tried.add(id);
       const rec = (await appleGet(`${APPLE_CATALOG}/${store}/albums/${id}?extend=editorialVideo`, bearer))?.data?.[0]?.attributes;
-      if (!rec || isCompilation(String(rec.name ?? ""))) continue;
+      if (!rec || isCompilation(String(rec.name ?? ""))) return null;
       video = rec.editorialVideo;
     }
     for (const master of motionUrls(video)) {
       const url = await appleMp4(master);
       if (url) return { url, source: "apple" };
     }
+    return null;
+  };
+
+  const titleMatches = ranked.filter(({ hit }) => normalizeForMatch(hit.name) === normalizeForMatch(title));
+  // Prefer the exact release first (e.g. album vs deluxe), then fall back to another
+  // non-compilation studio release of the exact same song + artist (e.g. YTM single -> Apple album).
+  const exactAlbum = album
+    ? titleMatches.filter(({ hit }) => !hit.albumName || albumKey(hit.albumName) === albumKey(album))
+    : titleMatches;
+  const fallbackReleases = album
+    ? titleMatches.filter(({ hit }) => hit.albumName && albumKey(hit.albumName) !== albumKey(album))
+    : [];
+
+  for (const { song } of [...exactAlbum, ...fallbackReleases]) {
+    const found = await tryHit(song);
+    if (found) return found;
   }
   return null;
 }
@@ -529,12 +542,110 @@ interface Entry {
   at: number;
 }
 const cache = new Map<string, Entry>();
+const albumCache = new Map<string, Entry>();
 const CACHE_MAX = 64;
 const CACHE_TTL_MS = 60 * 60_000;
 let inFlight: Promise<CanvasHit | null> | null = null;
 let inFlightKey = "";
+const albumInFlight = new Map<string, Promise<CanvasHit | null>>();
 
 const none = (): CanvasHit | null => null;
+
+async function appleAlbumCanvas(album: string, artist: string): Promise<CanvasHit | null> {
+  const bearer = await appleBearer();
+  if (!bearer) return null;
+  const store = appleStorefront();
+  const lower = album.toLowerCase();
+  const term = [lower.includes(artist.toLowerCase()) ? "" : artist, album].filter(Boolean).join(" ");
+  const qs = new URLSearchParams({ term, types: "albums", limit: "10", extend: "editorialVideo" });
+  const albums = (await appleGet(`${APPLE_CATALOG}/${store}/search?${qs}`, bearer))?.results?.albums?.data;
+  if (!Array.isArray(albums)) return null;
+
+  const wantAlbum = albumKey(album);
+  const wantedArtists = splitArtists(artist);
+  if (!wantAlbum || !wantedArtists.length) return null;
+
+  const tried = new Set<string>();
+  for (const rec of albums) {
+    const a = rec?.attributes ?? {};
+    const name = String(a.name ?? "");
+    const artistName = String(a.artistName ?? "");
+    if (!name || !artistName || isCompilation(name)) continue;
+    const credited = splitArtists(artistName);
+    if (!credited.length || !wantedArtists.every((w) => credited.includes(w))) continue;
+    if (albumKey(name) !== wantAlbum) continue;
+
+    let video = a.editorialVideo;
+    if (!video) {
+      const id = rec?.id;
+      if (typeof id !== "string" || !/^\d+$/.test(id) || tried.has(id)) continue;
+      tried.add(id);
+      const full = (await appleGet(`${APPLE_CATALOG}/${store}/albums/${id}?extend=editorialVideo`, bearer))?.data?.[0]?.attributes;
+      if (!full || isCompilation(String(full.name ?? ""))) continue;
+      video = full.editorialVideo;
+    }
+    for (const master of motionUrls(video)) {
+      const url = await appleMp4(master);
+      if (url) return { url, source: "apple" };
+    }
+  }
+  return null;
+}
+
+async function tidalAlbumCanvas(album: string, artist: string): Promise<CanvasHit | null> {
+  const albums = await tidalGet(`${album} ${artist}`, "ALBUMS");
+  for (const rec of albums ?? []) {
+    const name = String(rec?.title ?? "");
+    const artists = (rec?.artists ?? []).map((a: any) => String(a?.name ?? ""));
+    if (!isMatch(name, artists, album, artist)) continue;
+    const id = rec?.videoCover;
+    if (typeof id !== "string" || !id) continue;
+    const url = tidalCoverUrl(id);
+    if (url) return { url, source: "tidal" };
+  }
+  return null;
+}
+
+/**
+ * Animated artwork for an album header (Apple Music editorialVideo -> Tidal videoCover).
+ * Cached with misses so revisiting an album never re-queries the catalog.
+ */
+export async function albumCanvasFor(
+  rawAlbum: string,
+  rawArtist: string
+): Promise<{ url: string; source: string } | null> {
+  const album = cleaned(rawAlbum);
+  const artist = cleaned(rawArtist);
+  const key = `${albumKey(album)}|${normalizeForMatch(artist)}`;
+  if (!albumKey(album) || !normalizeForMatch(artist)) return null;
+  const now = Date.now();
+  const cached = albumCache.get(key);
+  if (cached && now - cached.at < CACHE_TTL_MS) {
+    albumCache.delete(key);
+    albumCache.set(key, cached);
+    return cached.hit;
+  }
+  if (cached) albumCache.delete(key);
+  const existing = albumInFlight.get(key);
+  if (existing) return existing;
+
+  const pending = (async (): Promise<CanvasHit | null> => {
+    const hit =
+      (await appleAlbumCanvas(album, artist).catch(none)) ??
+      (await tidalAlbumCanvas(album, artist).catch(none));
+    const ts = Date.now();
+    albumCache.set(key, { hit, at: ts });
+    for (const [k, entry] of albumCache) {
+      if (ts - entry.at >= CACHE_TTL_MS || albumCache.size > CACHE_MAX) albumCache.delete(k);
+      else break;
+    }
+    return hit;
+  })().finally(() => {
+    albumInFlight.delete(key);
+  });
+  albumInFlight.set(key, pending);
+  return pending;
+}
 
 /**
  * The canvas for a track, or null. Never throws; a local file has no

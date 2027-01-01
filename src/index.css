@@ -563,6 +563,22 @@ main {
 .cover-glow-out {
   animation: cover-glow-out 600ms ease both;
 }
+/* WebKitGTK (Linux): CSS fallback clamps blur to 24px for compositor speed, so render the
+   layer at 1/4 size and scale it up 5.2x (~125px effective ambient blur, pure colour light
+   with zero recognizable cover shapes and 16x fewer blurred pixels). Keeping it permanently
+   GPU-promoted also prevents saturation snaps when the fade-in finishes. */
+html.platform-linux .cover-glow-art {
+  inset: auto;
+  left: 37.5%;
+  top: 37.5%;
+  width: 25%;
+  height: 25%;
+  transform: translateZ(0) scale(5.2);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  will-change: opacity, filter;
+  transition: filter 280ms ease;
+}
 @keyframes cover-glow-in {
   from { opacity: 0; }
 }
@@ -2290,7 +2306,7 @@ select:focus-visible,
 .avatar-glow {
   position: absolute;
   inset: 0;
-  z-index: -1;
+  z-index: 0;
   width: 100%;
   height: 100%;
   border-radius: 50%;
@@ -2298,12 +2314,46 @@ select:focus-visible,
   /* Small enough to stay inside the bar (about 12px clear below the button); brightness lifts a dark
      photo's few colours enough to glow at all. */
   filter: blur(6px) saturate(1.8) brightness(1.35);
-  opacity: 0.9;
-  transform: scale(1.08);
+  opacity: 0.85;
+  transform: translateZ(0) scale(1.08);
+  will-change: opacity;
   pointer-events: none;
   transition: opacity 200ms ease;
 }
 .avatar-wrap:hover .avatar-glow {
+  opacity: 1;
+}
+/* Right rail cover glows in its own colours behind the artwork tile, matching .avatar-glow
+   proportionally (~10% of tile width). Filter lives directly on the <video> for WebKitGTK. */
+.rail-cover-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 0.75rem;
+  object-fit: cover;
+  filter: blur(22px) saturate(1.8) brightness(1.35);
+  opacity: 0.85;
+  transform: translateZ(0) scale(1.04);
+  will-change: opacity;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+.rail-cover-glow-video {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 0.75rem;
+  opacity: 0.85;
+  will-change: opacity;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+.rail-cover-wrap:hover .rail-cover-glow,
+.rail-cover-wrap:hover .rail-cover-glow-video {
   opacity: 1;
 }
 /* Pointing at the avatar offers a new photo: a camera over a soft dark veil. */
@@ -3392,12 +3442,14 @@ select:focus-visible,
   width: var(--tile);
   height: var(--tile);
   margin: calc(var(--tile) / -2) 0 0 calc(var(--tile) / -2);
+  -webkit-transform-style: preserve-3d;
   transform-style: preserve-3d;
   transform: translateZ(calc(var(--r) * -1)) rotateX(var(--tx, 0deg)) rotateY(var(--ty, 0deg)) rotateX(7deg) rotateZ(-6deg);
 }
 .ob-drum-ring {
   position: absolute;
   inset: 0;
+  -webkit-transform-style: preserve-3d;
   transform-style: preserve-3d;
   transform: translateY(calc(var(--row) * (var(--tile) + var(--gap)))) rotateY(var(--a));
 }
@@ -3406,6 +3458,7 @@ select:focus-visible,
   inset: 0;
   border-radius: 12px;
   overflow: hidden;
+  -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
   background: rgb(var(--panel));
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
@@ -3420,6 +3473,7 @@ select:focus-visible,
   inset: 0;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
   object-fit: cover;
   pointer-events: none;
   opacity: 0;
@@ -3427,6 +3481,44 @@ select:focus-visible,
 }
 .ob-tile-art.is-in {
   opacity: 1;
+}
+/* WebKitGTK (Linux): mask-image and transform animations on the perspective ancestor
+   flatten or drop preserve-3d subtrees. Replace the mask with a plain gradient overlay
+   on .ob-stage::after and fade opacity only. */
+@keyframes ob-drum-in-linux {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+html.platform-linux .ob-stage {
+  isolation: isolate;
+  overflow: hidden;
+}
+html.platform-linux .ob-stage::before {
+  z-index: 2;
+  pointer-events: none;
+}
+html.platform-linux .ob-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0) 16%, rgb(0 0 0 / 0) 70%, #000 100%);
+}
+html.platform-linux .ob-stage-in {
+  z-index: 1;
+  -webkit-perspective: 1800px;
+  perspective: 1800px;
+  -webkit-mask-image: none;
+  mask-image: none;
+  animation-name: ob-drum-in-linux;
+}
+html.platform-linux .ob-light-art:not(.is-on) {
+  opacity: 0 !important;
 }
 .ob-tile.is-lit {
   --lift: 14px;

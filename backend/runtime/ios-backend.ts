@@ -841,6 +841,10 @@ export function createIosBackendHost(opts: IosBackendHostOptions) {
         const q = (params[0] as { title?: string; artist?: string; album?: string }) ?? {};
         return s.canvas.canvasFor(strArg(q.title), strArg(q.artist), q.album ? strArg(q.album) : undefined);
       }
+      case "canvas:album": {
+        const q = (params[0] as { album?: string; artist?: string }) ?? {};
+        return s.canvas.albumCanvasFor(strArg(q.album), strArg(q.artist));
+      }
       case "canvas:artistArtwork":
         return s.canvas.artistArtworkFor(strArg(params[0]), params[1] === true);
 

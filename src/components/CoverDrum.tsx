@@ -307,11 +307,15 @@ export function CoverDrum({ turn, busy }: { turn: number; busy: boolean }) {
                   >
                     {/* Fades in once it's here; one that won't load leaves its place dark. */}
                     <img
+                      ref={(img) => {
+                        if (img?.complete && img.naturalWidth > 0) img.classList.add("is-in");
+                      }}
                       className="ob-tile-art"
                       src={c.art}
                       alt=""
                       draggable={false}
                       decoding="async"
+                      referrerPolicy="no-referrer"
                       onLoad={(e) => e.currentTarget.classList.add("is-in")}
                       onError={(e) => {
                         e.currentTarget.style.visibility = "hidden";

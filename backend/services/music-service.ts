@@ -1180,8 +1180,8 @@ async function probeUrl(url: string): Promise<boolean> {
     // track's resolution (and everything waiting on it) for minutes.
     // The mobile apps' fetch hands a response over whole: firstChunk keeps it from downloading the song.
     const init: RequestInit & { firstChunk: boolean } = {
-      headers: { "User-Agent": UA, Range: "bytes=0-" },
-      signal: AbortSignal.timeout(10_000),
+      headers: { "User-Agent": UA, Range: "bytes=0-1023" },
+      signal: AbortSignal.timeout(6_000),
       firstChunk: true,
     };
     const res = await fetch(url, init);

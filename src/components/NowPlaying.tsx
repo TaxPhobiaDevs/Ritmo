@@ -54,10 +54,10 @@ import { shortTitle, titleSource } from "../lib/format";
 import { FitText } from "./FitText";
 import { DitherGlow } from "./DitherGlow";
 import { rgbOf, type Rgb } from "../lib/ditherGlow";
-import { playFragmented, useCanvas } from "../lib/canvas";
+import { useCanvas, type CanvasClip } from "../lib/canvas";
+import { AnimatedArtworkOverlay } from "./AnimatedArtwork";
 import { useLyricsOffset } from "../lib/lyricsOffset";
 import { useIdle } from "../lib/useIdle";
-import { visibleActivity } from "../lib/visualActivity";
 import { homeVisualActivity } from "../lib/visualScope";
 import type { LyricsResult } from "../types";
 
@@ -108,10 +108,10 @@ function FsBackdropLayer({
         clip="parent"
         spec={{
           ...(artwork && !legacy ? { src: upgradeArtwork(artwork, compact ? 600 : 1200), blur: compact ? 64 : 140 } : { blur: 0 }),
-          saturate: 1.25,
-          brightness: 0.78,
+          saturate: 1.35,
+          brightness: 0.84,
           fit: "cover",
-          opacity: boost ? 0.65 : 0.48,
+          opacity: boost ? 0.72 : 0.56,
           base: BLACK,
           under: [{ kind: "linear", angle: 180, ref: "parent", stops: [{ at: 0, color: floor, alpha: 1 }, { at: 0.88, color: [10, 10, 13], alpha: 1 }] }],
           over: [
@@ -178,12 +178,14 @@ function FsBackdropLayer({
  */
 function FsBackdrop({
   artwork,
+  canvas,
   boost,
   legacy,
   playing,
   compact = false,
 }: {
   artwork: string | null;
+  canvas: CanvasClip | null;
   boost: boolean;
   legacy: boolean;
   playing: boolean;
@@ -213,6 +215,28 @@ function FsBackdrop({
           compact={compact}
         />
       ))}
+      {canvas && !legacy && (
+        <>
+          <AnimatedArtworkOverlay
+            clip={canvas}
+            active={playing}
+            readyClassName={boost ? "opacity-[0.62]" : "opacity-[0.48]"}
+            videoClassName={
+              boost
+                ? "scale-[1.05] brightness-[0.86] saturate-[1.3]"
+                : "scale-[1.14] blur-[20px] brightness-[0.84] saturate-[1.4]"
+            }
+          />
+          <div
+            className="absolute inset-0 z-[2]"
+            style={{
+              background: boost
+                ? "linear-gradient(180deg, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.14) 48%, rgba(0,0,0,0.56) 100%)"
+                : "linear-gradient(180deg, rgba(0,0,0,0.20) 0%, rgba(0,0,0,0.12) 50%, rgba(0,0,0,0.48) 100%)",
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -460,22 +484,7 @@ export function NowPlaying() {
   // sleeve for its looping video when one exists.
   const boost = useSettings((st) => st.fullBleedArtwork);
   const legacyMesh = useSettings((st) => st.legacyMeshGradient);
-  const animatedCanvas = useSettings((st) => st.animatedCanvas);
   const canvas = useCanvas(shown ?? null);
-  const canvasUrl = canvas?.url ?? null;
-  const canvasFragmented = canvas?.source === "apple";
-  const canvasVideoRef = useRef<HTMLVideoElement | null>(null);
-  // Apple's clips loop through Media Source (lib/canvas); their src is set here, before play or pause.
-  useEffect(() => {
-    const v = canvasVideoRef.current;
-    if (!v || !canvasUrl || !canvasFragmented) return;
-    return playFragmented(v, canvasUrl, () => visibleActivity.getSnapshot() && usePlayer.getState().playing);
-  }, [canvasUrl, canvasFragmented, animatedCanvas, mounted]);
-  useEffect(() => {
-    const v = canvasVideoRef.current;
-    if (!v) return;
-    return visibleActivity.registerVideo(v, () => playing);
-  }, [playing, canvasUrl, canvasFragmented, animatedCanvas, mounted]);
 
   const palette: ArtworkPalette = useArtworkPalette(shown?.thumb ?? null);
 
@@ -612,27 +621,17 @@ export function NowPlaying() {
         // The cover the rest of the app already loaded, until the big one is here.
         style={shown.thumb ? { background: `center / cover url(${JSON.stringify(upgradeArtwork(shown.thumb))})` } : undefined}
       >
-        {canvasUrl && animatedCanvas ? (
+        {shown.thumb ? (
           <>
-            <img src={upgradeArtwork(shown.thumb, 1200)} alt="" className="absolute inset-0 w-full h-full object-cover" />
-            <video
-              key={canvasUrl}
-              ref={canvasVideoRef}
-              src={canvasFragmented ? undefined : canvasUrl}
-              loop={!canvasFragmented}
-              muted
-              playsInline
-              className="relative w-full h-full object-cover"
+            <img
+              key={shown.id}
+              src={upgradeArtwork(shown.thumb, 1200)}
+              alt=""
+              draggable={false}
+              className="w-full h-full object-cover animate-art-in"
             />
+            <AnimatedArtworkOverlay clip={canvas} active={playing} />
           </>
-        ) : shown.thumb ? (
-          <img
-            key={shown.id}
-            src={upgradeArtwork(shown.thumb, 1200)}
-            alt=""
-            draggable={false}
-            className="w-full h-full object-cover animate-art-in"
-          />
         ) : (
           <div className="w-full h-full grid place-items-center">
             <Music2 className="w-14 h-14 text-white/35" />
@@ -795,7 +794,7 @@ export function NowPlaying() {
 
     return (
       <div ref={sheetRef} className={`np-sheet fixed inset-0 z-fullscreen overflow-hidden bg-base ${exiting ? "is-exiting" : ""}`}>
-        <FsBackdrop artwork={shown?.thumb ?? null} boost={boost} legacy={legacyMesh} playing={playing} compact />
+        <FsBackdrop artwork={shown?.thumb ?? null} canvas={canvas} boost={boost} legacy={legacyMesh} playing={playing} compact />
         <div
           className="relative h-full flex flex-col"
           style={{
@@ -905,7 +904,7 @@ export function NowPlaying() {
         exiting ? "fs-exiting" : ""
       } ${idle ? "fs-idle" : ""} ${moving ? "fs-moving" : ""}`}
     >
-      <FsBackdrop artwork={shown?.thumb ?? null} boost={boost} legacy={legacyMesh} playing={playing} />
+      <FsBackdrop artwork={shown?.thumb ?? null} canvas={canvas} boost={boost} legacy={legacyMesh} playing={playing} />
 
       <div className="relative h-full flex flex-col">
         {/* Fullscreen entry hint — Spotify's "To exit full screen, press Esc".
@@ -990,27 +989,16 @@ export function NowPlaying() {
                     }`}
                     title="Drag to a playlist to add this song"
                   >
-                    {canvasUrl && animatedCanvas ? (
+                    {shown.thumb ? (
                       <>
-                        {/* Still art underneath: if the video stalls, the cover stands. */}
-                        <img src={upgradeArtwork(shown.thumb, 1200)} alt="" className="absolute inset-0 w-full h-full object-cover" />
-                        <video
-                          key={canvasUrl}
-                          ref={canvasVideoRef}
-                          src={canvasFragmented ? undefined : canvasUrl}
-                          loop={!canvasFragmented}
-                          muted
-                          playsInline
-                          className="relative w-full h-full object-cover animate-fade-in"
+                        <img
+                          key={shown.id}
+                          src={upgradeArtwork(shown.thumb, 1200)}
+                          alt=""
+                          className="w-full h-full object-cover animate-art-in"
                         />
+                        <AnimatedArtworkOverlay clip={canvas} active={playing} />
                       </>
-                    ) : shown.thumb ? (
-                      <img
-                        key={shown.id}
-                        src={upgradeArtwork(shown.thumb, 1200)}
-                        alt=""
-                        className="w-full h-full object-cover animate-art-in"
-                      />
                     ) : (
                       <Music2 className="w-16 h-16 text-white/35" />
                     )}
