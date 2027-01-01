@@ -33,6 +33,18 @@ export const SMART_SHUFFLE_INTERVAL = 3;
 /** First Smart Shuffle track appears after this many upcoming playlist tracks. */
 export const SMART_SHUFFLE_FIRST_OFFSET = 2;
 
+/**
+ * Vibe-aware Smart Shuffle insertion cadence:
+ * - Familiar: 1 recommendation every 4 playlist tracks (~20%)
+ * - Balanced: 1 recommendation every 3 playlist tracks (~25%, Spotify default)
+ * - Discovery: 1 recommendation every 2 playlist tracks (~33%, first after 1 track)
+ */
+export function smartShuffleCadence(vibe: SmartShuffleVibe = "balanced"): { interval: number; firstOffset: number } {
+  if (vibe === "discovery") return { interval: 2, firstOffset: 1 };
+  if (vibe === "familiar") return { interval: 4, firstOffset: 3 };
+  return { interval: SMART_SHUFFLE_INTERVAL, firstOffset: SMART_SHUFFLE_FIRST_OFFSET };
+}
+
 export interface ShuffleOptions {
   style: ShuffleStyle;
   /** Recently played track ids, newest first (e.g. useLibrary.history). */

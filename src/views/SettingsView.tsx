@@ -1060,10 +1060,10 @@ function PlaybackPane() {
           title="Smart Shuffle mix"
           note={
             s.smartShuffleVibe === "familiar"
-              ? "Closer to artists in your playlist and your library"
+              ? "Closer to your playlist artists, with lighter suggestions (1 in 4)"
               : s.smartShuffleVibe === "discovery"
-                ? "Prioritizes new artists and deeper discoveries"
-                : "Balances familiar playlist vibes with fresh discoveries"
+                ? "New artists outside your playlist, woven in more often (1 in 2)"
+                : "Balances familiar playlist vibes with fresh discoveries (1 in 3)"
           }
           disabled={!s.smartShuffleEnabled}
         >

@@ -6,10 +6,9 @@ import { persist } from "zustand/middleware";
 import { coalescedStorage } from "../lib/persist";
 import { hash32, seededShuffle } from "../lib/recs/seeded";
 import {
-  SMART_SHUFFLE_FIRST_OFFSET,
-  SMART_SHUFFLE_INTERVAL,
   pickFreshStartIndex,
   shuffleTracks,
+  smartShuffleCadence,
   spliceSmartRecommendations,
   stripSmartFlag,
   trackArtistGroup,
@@ -576,19 +575,20 @@ export const usePlayer = create<PlayerState>()(
         const tail = autoplayTail(s);
         const end = s.queue.length - tail;
         const upcomingOwn = s.queue.slice(s.index + 1, end);
+        const { interval, firstOffset } = smartShuffleCadence(useSettings.getState().smartShuffleVibe);
         // Count how many non-smart tracks played up to and including index since the last smart track
         // so we never splice a recommendation immediately after a playing recommendation.
         let leadingContextCount = 0;
         if (!s.queue[s.index]?.smartShuffle) {
-          for (let j = s.index; j >= 0 && leadingContextCount < SMART_SHUFFLE_INTERVAL; j--) {
+          for (let j = s.index; j >= 0 && leadingContextCount < interval; j--) {
             if (s.queue[j]?.smartShuffle) break;
             leadingContextCount++;
           }
         }
         const { tracks: merged, inserted } = spliceSmartRecommendations(upcomingOwn, fresh, {
-          interval: SMART_SHUFFLE_INTERVAL,
-          firstOffset: SMART_SHUFFLE_FIRST_OFFSET,
-          leadingContextCount: s.queue[s.index]?.smartShuffle ? 0 : Math.min(leadingContextCount, SMART_SHUFFLE_FIRST_OFFSET - 1),
+          interval,
+          firstOffset,
+          leadingContextCount: s.queue[s.index]?.smartShuffle ? 0 : Math.min(leadingContextCount, firstOffset - 1),
           slotAffinity,
         });
         if (!inserted) return 0;

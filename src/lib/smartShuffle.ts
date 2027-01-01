@@ -38,8 +38,7 @@ import { artistKey, recordingKey } from "./radio-filter";
 import { getArtistBundle, peekBundle } from "./recs/candidates";
 import { DAY_MS, artistKeyOf, backToBack, fadedCount, heavyRotation, latelyByArtist, pairKey } from "./recs/taste";
 import {
-  SMART_SHUFFLE_FIRST_OFFSET,
-  SMART_SHUFFLE_INTERVAL,
+  smartShuffleCadence,
   stripSmartFlag,
   trackArtistGroup,
   type SmartSlotAffinityFn,
@@ -132,11 +131,12 @@ function wantsMore(): boolean {
   if (!useSettings.getState().smartShuffleEnabled) return false;
   if (!canSmartShuffleContext(p.playingFrom, p.queue)) return false;
   if (Date.now() - failedAt < RETRY_AFTER_MS) return false;
+  const { interval, firstOffset } = smartShuffleCadence(useSettings.getState().smartShuffleVibe);
   const { smartAhead, ownAhead } = upcomingCounts();
   const capacity =
-    ownAhead < SMART_SHUFFLE_FIRST_OFFSET
+    ownAhead < firstOffset
       ? 0
-      : Math.floor((ownAhead - SMART_SHUFFLE_FIRST_OFFSET) / SMART_SHUFFLE_INTERVAL) + 1;
+      : Math.floor((ownAhead - firstOffset) / interval) + 1;
   const target = Math.min(LOW_WATER_SMART, capacity);
   return target > 0 && smartAhead < target;
 }

@@ -5,6 +5,7 @@ import {
   fewerRepeatsShuffle,
   pickFreshStartIndex,
   shuffleTracks,
+  smartShuffleCadence,
   spliceSmartRecommendations,
   standardShuffle,
   stripSmartFlag,
@@ -178,4 +179,19 @@ test("spliceSmartRecommendations avoids placing a recommendation next to the sam
   // Slot between u1 (Beta) and u2 (Gamma) must choose r_zeta instead of r_beta.
   assert.equal(res.tracks[2].id, "r_zeta");
   assert.equal(res.tracks[2].smartShuffle, true);
+});
+
+test("smartShuffleCadence scales insertion frequency per vibe (Familiar 1:4, Balanced 1:3, Discovery 1:2)", () => {
+  assert.deepEqual(smartShuffleCadence("familiar"), { interval: 4, firstOffset: 3 });
+  assert.deepEqual(smartShuffleCadence("balanced"), { interval: 3, firstOffset: 2 });
+  assert.deepEqual(smartShuffleCadence("discovery"), { interval: 2, firstOffset: 1 });
+
+  const own = Array.from({ length: 8 }, (_, i) => mkTrack(`u${i}`, `Own${i}`));
+  const recs = Array.from({ length: 6 }, (_, i) => mkTrack(`r${i}`, `Rec${i}`));
+  const fam = spliceSmartRecommendations(own, recs, smartShuffleCadence("familiar"));
+  const bal = spliceSmartRecommendations(own, recs, smartShuffleCadence("balanced"));
+  const disc = spliceSmartRecommendations(own, recs, smartShuffleCadence("discovery"));
+  assert.equal(fam.inserted, 2);
+  assert.equal(bal.inserted, 3);
+  assert.equal(disc.inserted, 4);
 });
