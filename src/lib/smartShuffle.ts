@@ -1,37 +1,53 @@
 /**
- * Smart Shuffle engine — mirrors Spotify's Smart Shuffle behavior on top of
- * Ritmo's YouTube Music radio bridge.
+ * Smart Shuffle v2 engine — mirrors Spotify's Smart Shuffle on top of Ritmo's
+ * YouTube Music bridge and local taste signals.
  *
- * Non-destructive: recommendations are spliced into the upcoming queue (~1:3
- * ratio) with `smartShuffle: true` and never mutate the source playlist until
- * the listener explicitly saves one with "+". Turning Smart Shuffle off drops
- * all upcoming recommendations immediately.
- *
- * Driven by store subscriptions (like lib/autoplay.ts) so keyboard shortcuts,
- * PlayerBar, NowPlaying, Playlist headers, PiP and Settings stay in sync.
+ * How it selects recommendations:
+ *  1. Profiles the active playlist (core artists, duration pacing, studio vs live/remix).
+ *  2. Queries 4 representative playlist seeds in parallel via YouTube Music radio
+ *     and computes multi-seed consensus (tracks nominated by multiple seeds rise
+ *     sharply — our closest proxy to Spotify's playlist co-occurrence graph).
+ *  3. Enriches candidates with ArtistBundle data (12h-cached "Fans might also like"
+ *     related artists + missing top songs from core playlist artists).
+ *  4. Ranks candidates using playlist consensus + Ritmo's real local taste signals
+ *     (Liked Songs / other playlists, followed artists, listening journal, skip
+ *     penalties, Home "Not interested" hides, and session +/-/30s-skip feedback).
+ *  5. Splices non-destructively at ~1:3 ratio while avoiding same-artist neighbors.
  */
 import { create } from "zustand";
 import { autoplayTail, canSmartShuffleContext, isRadioSeed, usePlayer } from "../stores/player";
+import { useHomeEngagement, hiddenNow } from "../stores/homeEngagement";
+import { useJournal } from "../stores/journal";
 import { useLibrary } from "../stores/library";
+import { useListening } from "../stores/listening";
 import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
 import { inRoom } from "../stores/room";
 import type { RadioPage, Track } from "../types";
 import { requireBridge } from "./bridge";
 import { shortTitle } from "./format";
-import { artistKey, pickSuggestions, recordingKey, type RadioCandidate } from "./radio-filter";
-import { SMART_SHUFFLE_FIRST_OFFSET, SMART_SHUFFLE_INTERVAL, standardShuffle, stripSmartFlag } from "./shuffle";
+import { artistKey, recordingKey } from "./radio-filter";
+import { getArtistBundle, peekBundle } from "./recs/candidates";
+import { DAY_MS, fadedCount, latelyByArtist } from "./recs/taste";
+import { SMART_SHUFFLE_FIRST_OFFSET, SMART_SHUFFLE_INTERVAL, stripSmartFlag } from "./shuffle";
+import {
+  buildPlaylistProfile,
+  rankSmartCandidates,
+  selectRepresentativeSeeds,
+  type PersonalSignals,
+  type RadioSourceBatch,
+} from "./smartShuffleRank";
 
 /** Refill when fewer upcoming Smart Shuffle tracks remain ahead. */
 const LOW_WATER_SMART = 3;
 /** Recommendations requested per micro-batch (~24 playlist tracks covered). */
 const BATCH_LIMIT = 8;
-/** Distinct playlist seeds queried per batch to match the playlist's overall vibe. */
-const SEEDS_PER_BATCH = 2;
+/** Representative playlist seeds queried in parallel per batch for multi-seed consensus. */
+const SEEDS_PER_BATCH = 4;
+/** Core playlist artist bundles consulted per batch (12h cached in useBundleCache). */
+const ARTIST_BUNDLES_PER_BATCH = 3;
 /** Cooldown after an empty/offline fetch so we never spin in a tight loop. */
 const RETRY_AFTER_MS = 30_000;
-/** Artist dismissed this many times in a session is excluded from new batches. */
-const ARTIST_DISMISS_CAP = 2;
 
 export const useSmartShuffleInfo = create<{ loading: boolean }>(() => ({
   loading: false,
@@ -98,13 +114,15 @@ function wantsMore(): boolean {
   if (!canSmartShuffleContext(p.playingFrom, p.queue)) return false;
   if (Date.now() - failedAt < RETRY_AFTER_MS) return false;
   const { smartAhead, ownAhead } = upcomingCounts();
-  // How many total smart slots can still fit among the remaining user tracks?
-  const capacity = ownAhead < SMART_SHUFFLE_FIRST_OFFSET ? 0 : Math.floor((ownAhead - SMART_SHUFFLE_FIRST_OFFSET) / SMART_SHUFFLE_INTERVAL) + 1;
+  const capacity =
+    ownAhead < SMART_SHUFFLE_FIRST_OFFSET
+      ? 0
+      : Math.floor((ownAhead - SMART_SHUFFLE_FIRST_OFFSET) / SMART_SHUFFLE_INTERVAL) + 1;
   const target = Math.min(LOW_WATER_SMART, capacity);
   return target > 0 && smartAhead < target;
 }
 
-/** Source collection tracks (for complete deduplication even if history trimmed them from queue). */
+/** Source collection tracks (for playlist profiling and complete deduplication). */
 function sourceCollectionTracks(playingFrom: string | null): Track[] {
   if (!playingFrom) return [];
   const lib = useLibrary.getState();
@@ -118,102 +136,184 @@ function sourceCollectionTracks(playingFrom: string | null): Track[] {
   return [];
 }
 
-/** Pick 1..SEEDS_PER_BATCH varied radio-seedable tracks representing the playlist's vibe. */
-function pickSeeds(): Track[] {
-  const p = usePlayer.getState();
-  const pool: Track[] = [];
-  const seen = new Set<string>();
-
-  const pushUnique = (t: Track | undefined): void => {
-    if (!t || t.smartShuffle || t.episode || !isRadioSeed(t.id) || seen.has(t.id)) return;
-    seen.add(t.id);
-    pool.push(t);
-  };
-
-  // Positive session seeds (tracks the user saved/completed in this session) get considered too.
-  for (const t of positiveSeedTracks) {
-    if (isRadioSeed(t.id) && !t.episode && !seen.has(t.id)) {
-      seen.add(t.id);
-      pool.push(t);
-    }
-  }
-  // Source playlist + non-smart tracks in the queue.
-  for (const t of sourceCollectionTracks(p.playingFrom)) pushUnique(t);
-  for (const t of p.queue) pushUnique(t);
-
-  if (!pool.length) return [];
-
-  // Prefer seeds not yet queried in this context; if all were used, allow continuing ones with a token.
-  const unused = pool.filter((t) => !usedSeedIds.has(t.id));
-  const candidates = unused.length ? standardShuffle(unused) : standardShuffle(pool.filter((t) => seedTokens.get(t.id) !== null));
-  if (!candidates.length) return [];
-
-  const chosen: Track[] = [];
-  const chosenArtists = new Set<string>();
-  for (const c of candidates) {
-    if (chosen.length >= SEEDS_PER_BATCH) break;
-    const ak = c.artistId || artistKey(c.artist);
-    if (ak && chosenArtists.has(ak) && candidates.length > SEEDS_PER_BATCH) continue;
-    chosen.push(c);
-    if (ak) chosenArtists.add(ak);
-  }
-  if (!chosen.length) chosen.push(candidates[0]);
-  return chosen;
-}
-
 function radio(id: string, next?: string | null): Promise<RadioPage | null> {
   return requireBridge()
     .getRadio(id, next ?? undefined)
     .catch(() => null);
 }
 
+/** Collect real local taste & negative signals already maintained by Ritmo's stores. */
+function collectPersonalSignals(
+  playingFrom: string | null,
+  relatedArtistVotes: ReadonlyMap<string, number>,
+  now: number
+): PersonalSignals {
+  const lib = useLibrary.getState();
+  const knownGoodTrackIds = new Set<string>();
+  if (playingFrom !== "__liked__") {
+    for (const t of lib.liked) knownGoodTrackIds.add(t.id);
+  }
+  for (const pl of lib.playlists) {
+    if (pl.id === playingFrom) continue;
+    for (const t of pl.tracks) knownGoodTrackIds.add(t.id);
+  }
+
+  const followedArtistKeys = new Set<string>();
+  for (const a of lib.followedArtists) {
+    const ak = artistKey(a.name);
+    if (ak) followedArtistKeys.add(ak);
+  }
+
+  const latelyArtistScores = latelyByArtist(useJournal.getState().entries, now);
+
+  const artistSkipCounts = new Map<string, number>();
+  for (const [k, entry] of Object.entries(useListening.getState().skips)) {
+    if (entry?.count > 0) artistSkipCounts.set(k, entry.count);
+  }
+
+  const eng = useHomeEngagement.getState();
+  const hiddenTrackIds = hiddenNow(eng.hiddenTracks, now);
+  const hiddenArtistWeights = new Map<string, number>();
+  for (const [k, entry] of Object.entries(eng.hiddenArtists)) {
+    const w = fadedCount(entry, now, 30 * DAY_MS);
+    if (w > 0.1) hiddenArtistWeights.set(k, w);
+  }
+
+  return {
+    knownGoodTrackIds,
+    followedArtistKeys,
+    latelyArtistScores,
+    artistSkipCounts,
+    hiddenTrackIds,
+    hiddenArtistWeights,
+    sessionDismissedArtists: dismissedArtistCounts,
+    relatedArtistVotes,
+  };
+}
+
+/** Fetch artist bundles (cached 12h) for core playlist artists to harvest related-artist graph & bridge songs. */
+async function fetchArtistGraphContext(
+  topArtistIds: readonly string[],
+  gen: number
+): Promise<{ relatedVotes: Map<string, number>; bridgeTracks: Track[] }> {
+  const relatedVotes = new Map<string, number>();
+  const bridgeTracks: Track[] = [];
+  if (!topArtistIds.length) return { relatedVotes, bridgeTracks };
+
+  const bridge = requireBridge();
+  const canFetchArtist = typeof bridge.getArtist === "function";
+  const ids = topArtistIds.slice(0, ARTIST_BUNDLES_PER_BATCH);
+
+  const bundles = await Promise.all(
+    ids.map((id) => (canFetchArtist ? getArtistBundle(id).catch(() => null) : Promise.resolve(peekBundle(id))))
+  );
+  if (gen !== generation) return { relatedVotes, bridgeTracks };
+
+  const relatedIds = new Map<string, number>();
+  for (const b of bundles) {
+    if (!b) continue;
+    // Top songs of core playlist artists (missing tracks become strong familiarity candidates).
+    for (const s of b.topSongs.slice(0, 12)) {
+      if (isRadioSeed(s.id) && !s.episode) bridgeTracks.push(s);
+    }
+    // Aggregate "Fans might also like" votes across the playlist's core artists.
+    for (const rel of b.related) {
+      const ak = artistKey(rel.name);
+      if (ak) relatedVotes.set(ak, (relatedVotes.get(ak) ?? 0) + 1);
+      if (rel.id) relatedIds.set(rel.id, (relatedIds.get(rel.id) ?? 0) + 1);
+    }
+  }
+
+  // Zero-network bonus: if any related artist is already cached in useBundleCache, include its top songs too.
+  for (const [relId] of [...relatedIds.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)) {
+    const cached = peekBundle(relId);
+    if (!cached) continue;
+    for (const s of cached.topSongs.slice(0, 8)) {
+      if (isRadioSeed(s.id) && !s.episode) bridgeTracks.push(s);
+    }
+  }
+
+  return { relatedVotes, bridgeTracks };
+}
+
 async function fetchSmartBatch(gen: number): Promise<Track[]> {
   const p = usePlayer.getState();
+  const sourceTracks = sourceCollectionTracks(p.playingFrom);
+  const nonSmartQueue = p.queue.filter((t) => !t.smartShuffle && !t.episode);
+  const profileSource = sourceTracks.length ? sourceTracks : nonSmartQueue;
+  const profile = buildPlaylistProfile(profileSource);
+
   const excludeIds = new Set<string>([...dismissedIds, ...injectedIds]);
   const excludeKeys = new Set<string>([...dismissedKeys, ...injectedKeys]);
   addKeys(p.queue, excludeIds, excludeKeys);
-  addKeys(sourceCollectionTracks(p.playingFrom), excludeIds, excludeKeys);
+  addKeys(sourceTracks, excludeIds, excludeKeys);
   if (useSettings.getState().dontRepeatSuggestions) {
     for (const t of useLibrary.getState().history) excludeIds.add(t.id);
   }
 
-  const seeds = pickSeeds();
-  if (!seeds.length) return [];
-
-  const collected: Track[] = [];
-  const perSeedLimit = Math.ceil(BATCH_LIMIT / seeds.length) + 1;
-
-  for (const s of seeds) {
-    if (gen !== generation) return [];
-    const token = seedTokens.get(s.id) ?? null;
-    usedSeedIds.add(s.id);
-    const res = await radio(s.id, token);
-    if (gen !== generation) return [];
-    seedTokens.set(s.id, res?.next ?? null);
-    if (!res?.tracks?.length) continue;
-
-    // Filter out artists the listener repeatedly dismissed in this session.
-    const allowed: RadioCandidate[] = res.tracks.filter((c) => {
-      const ak = artistKey(c.artist);
-      return !ak || (dismissedArtistCounts.get(ak) ?? 0) < ARTIST_DISMISS_CAP;
-    });
-
-    const picked = pickSuggestions(allowed, {
-      excludeIds,
-      excludeKeys,
-      seedArtist: res.seed?.artistId || artistKey(res.seed?.artist ?? s.artist),
-      limit: perSeedLimit,
-    });
-
-    for (const t of picked) {
-      excludeIds.add(t.id);
-      const rk = recordingKey(t.title, t.artist);
-      if (rk) excludeKeys.add(rk);
-      collected.push(t);
+  // Build deduplicated online seed pool from playlist + positive session feedback.
+  const seedPool: Track[] = [];
+  const seenSeeds = new Set<string>();
+  const positiveIds = new Set<string>();
+  for (const t of positiveSeedTracks) {
+    if (isRadioSeed(t.id) && !t.episode && !seenSeeds.has(t.id)) {
+      seenSeeds.add(t.id);
+      positiveIds.add(t.id);
+      seedPool.push(t);
+    }
+  }
+  for (const t of [...sourceTracks, ...nonSmartQueue]) {
+    if (t && !t.smartShuffle && !t.episode && isRadioSeed(t.id) && !seenSeeds.has(t.id)) {
+      seenSeeds.add(t.id);
+      seedPool.push(t);
     }
   }
 
-  return standardShuffle(collected).slice(0, BATCH_LIMIT);
+  const seeds = selectRepresentativeSeeds(seedPool, {
+    profile,
+    usedSeedIds,
+    seedTokens,
+    positiveSeedIds: positiveIds,
+    count: SEEDS_PER_BATCH,
+  });
+  if (!seeds.length) return [];
+
+  for (const s of seeds) usedSeedIds.add(s.id);
+
+  // Run multi-seed radio queries + cached/live artist-graph enrichment in parallel.
+  const [radioResults, artistGraph] = await Promise.all([
+    Promise.all(
+      seeds.map(async (s) => {
+        const token = seedTokens.get(s.id) ?? null;
+        const res = await radio(s.id, token);
+        return { seed: s, res };
+      })
+    ),
+    fetchArtistGraphContext(profile.topArtistIds, gen),
+  ]);
+  if (gen !== generation) return [];
+
+  const radioBatches: RadioSourceBatch[] = [];
+  for (const { seed, res } of radioResults) {
+    seedTokens.set(seed.id, res?.next ?? null);
+    if (!res?.tracks?.length) continue;
+    radioBatches.push({
+      seedId: seed.id,
+      seedArtistKey: res.seed?.artistId || artistKey(res.seed?.artist ?? seed.artist),
+      tracks: res.tracks,
+    });
+  }
+
+  if (!radioBatches.length && !artistGraph.bridgeTracks.length) return [];
+
+  const signals = collectPersonalSignals(p.playingFrom, artistGraph.relatedVotes, Date.now());
+  return rankSmartCandidates(radioBatches, artistGraph.bridgeTracks, {
+    profile,
+    excludeIds,
+    excludeKeys,
+    signals,
+    limit: BATCH_LIMIT,
+  });
 }
 
 function refill(): Promise<void> {

@@ -241,8 +241,22 @@ export function spliceSmartRecommendations(
   let nextThreshold = hasExistingSmart ? interval : firstOffset;
   let contextSinceLastSmart = opts.leadingContextCount ?? 0;
 
+  const remaining = [...recommendations];
   const out: Track[] = [];
-  let recIdx = 0;
+  let inserted = 0;
+
+  /** Pick the highest-ranked recommendation whose artist clashes with neither neighbor. */
+  const pickForSlot = (prevTrack: Track, nextTrack: Track | undefined): Track | undefined => {
+    if (!remaining.length) return undefined;
+    const prevArtist = trackArtistGroup(prevTrack);
+    const nextArtist = nextTrack ? trackArtistGroup(nextTrack) : "";
+    const idealIdx = remaining.findIndex((cand) => {
+      const ca = trackArtistGroup(cand);
+      return ca !== prevArtist && (!nextArtist || ca !== nextArtist);
+    });
+    const idx = idealIdx >= 0 ? idealIdx : 0;
+    return remaining.splice(idx, 1)[0];
+  };
 
   for (let i = 0; i < upcomingOwn.length; i++) {
     const item = upcomingOwn[i];
@@ -256,14 +270,18 @@ export function spliceSmartRecommendations(
 
     contextSinceLastSmart++;
     // Never insert right before an existing smart track (prevents back-to-back recommendations).
-    const nextIsSmart = upcomingOwn[i + 1]?.smartShuffle === true;
-    if (contextSinceLastSmart >= nextThreshold && !nextIsSmart && recIdx < recommendations.length) {
-      const rec = recommendations[recIdx++];
-      out.push(rec.smartShuffle ? rec : { ...rec, smartShuffle: true });
-      contextSinceLastSmart = 0;
-      nextThreshold = interval;
+    const nextItem = upcomingOwn[i + 1];
+    const nextIsSmart = nextItem?.smartShuffle === true;
+    if (contextSinceLastSmart >= nextThreshold && !nextIsSmart && remaining.length > 0) {
+      const rec = pickForSlot(item, nextItem);
+      if (rec) {
+        out.push(rec.smartShuffle ? rec : { ...rec, smartShuffle: true });
+        inserted++;
+        contextSinceLastSmart = 0;
+        nextThreshold = interval;
+      }
     }
   }
 
-  return { tracks: out, inserted: recIdx };
+  return { tracks: out, inserted };
 }

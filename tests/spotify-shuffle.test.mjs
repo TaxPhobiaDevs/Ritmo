@@ -162,3 +162,20 @@ test("stripSmartFlag removes transient smartShuffle flag without mutating clean 
   assert.equal("smartShuffle" in stripped, false);
   assert.deepEqual(stripped, clean);
 });
+
+test("spliceSmartRecommendations avoids placing a recommendation next to the same artist", () => {
+  const own = [
+    mkTrack("u0", "Alpha"),
+    mkTrack("u1", "Beta"),
+    mkTrack("u2", "Gamma"),
+    mkTrack("u3", "Delta"),
+    mkTrack("u4", "Epsilon"),
+  ];
+  // First recommendation shares artist with u1 ("Beta"); second ("Zeta") clashes with neither u1 nor u2.
+  const recs = [mkTrack("r_beta", "Beta"), mkTrack("r_zeta", "Zeta")];
+  const res = spliceSmartRecommendations(own, recs, { interval: 3, firstOffset: 2 });
+  assert.equal(res.inserted, 2);
+  // Slot between u1 (Beta) and u2 (Gamma) must choose r_zeta instead of r_beta.
+  assert.equal(res.tracks[2].id, "r_zeta");
+  assert.equal(res.tracks[2].smartShuffle, true);
+});

@@ -345,3 +345,36 @@ test("Liked Songs supports Smart Shuffle and '+' saves directly to Liked Songs",
     h.restore();
   }
 });
+
+test("Smart Shuffle v2 queries multiple playlist seeds and prioritizes multi-seed consensus tracks", async () => {
+  const h = await boot({ fadeSeconds: 0, smartShuffle: true });
+  try {
+    const p = h.engine.usePlayer;
+    const lib = h.engine.useLibrary;
+    const plSongs = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"].map((n) => yt(n, `PlArtist ${n}`));
+    const pl = lib.getState().createPlaylist("IndieVibe");
+    for (const s of plSongs) lib.getState().addToPlaylist(pl.id, s);
+
+    const queriedSeeds = new Set();
+    let idx = 0;
+    globalThis.__radio = async (seedId) => {
+      queriedSeeds.add(seedId);
+      const unique = `u${++idx}`;
+      // Every seed nominates `cons1` (multi-seed consensus) plus a one-off noise track.
+      return radioPage([unique, "cons1"]);
+    };
+
+    p.getState().playQueue(plSongs, 0, pl.id);
+    p.getState().toggleShuffle();
+    p.getState().toggleShuffle();
+    await settle();
+
+    assert.ok(queriedSeeds.size >= 3, `expected >=3 playlist seeds queried in parallel, got ${queriedSeeds.size}`);
+    const firstSmart = p.getState().queue.find((t) => t.smartShuffle);
+    assert.ok(firstSmart, "at least one smart track injected");
+    assert.equal(firstSmart.id, Y("cons1"), "consensus track nominated by multiple seeds is placed first");
+  } finally {
+    await settle();
+    h.restore();
+  }
+});
