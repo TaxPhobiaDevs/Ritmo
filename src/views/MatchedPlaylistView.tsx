@@ -435,7 +435,7 @@ export function MatchedPlaylistView({
         {loading ? (
           <ListSkeleton rows={7} />
         ) : songs.length ? (
-          <div className="relative" onMouseLeave={rowLight.leave}>
+          <div className="relative isolate" onMouseLeave={rowLight.leave}>
             {rowLight.light}
             {songs.map((song, i) => (
               <div key={`${song.spotifyId ?? song.title}-${i}`}>

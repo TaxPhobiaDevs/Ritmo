@@ -116,6 +116,7 @@ export function TrackRow({
     <div
       ref={rowRef}
       {...restRowProps}
+      data-row-thumb={lit ? track.thumb || "" : undefined}
       onMouseEnter={(e) => {
         propMouseEnter?.(e);
         if (onHover) onHover(e.currentTarget, track.thumb);

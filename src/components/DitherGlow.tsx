@@ -268,9 +268,10 @@ export function DitherGlow({
       window.clearTimeout(timer);
       cancelAnimationFrame(frame);
     };
-    // `key` stands for the spec's contents.
+    // `key` stands for the spec's contents. `failed` must be included so recovering
+    // from a failed cover (which unmounts the canvas) redraws once the canvas remounts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, active, clip, clipMargin]);
+  }, [key, active, clip, clipMargin, failed]);
 
   if (failed) {
     const fb = buildFallbackLayers(spec, isLinux ? { maxBlur: LINUX_MAX_CSS_BLUR_PX } : undefined);

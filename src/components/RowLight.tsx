@@ -73,9 +73,10 @@ export function HoverLight({ thumb }: { thumb?: string | null }) {
 }
 
 /** A moving light's paint: coalesces rapid sweeps so fast hovering across rows never queues WebGL blur storms. */
-export function MovingLightPaint({ bind }: { bind: MutableRefObject<(thumb: string) => void> }) {
+export function MovingLightPaint({ bind }: { bind: MutableRefObject<(thumb: string, instant?: boolean) => void> }) {
   const [thumb, setThumb] = useState<string | null>(null);
   const currentRef = useRef<string | null>(null);
+  const activeRef = useRef(false);
   const timerRef = useRef<number>(0);
 
   useEffect(() => {
@@ -84,25 +85,34 @@ export function MovingLightPaint({ bind }: { bind: MutableRefObject<(thumb: stri
     };
   }, []);
 
-  bind.current = (next: string) => {
+  bind.current = (next: string, instant = false) => {
     if (timerRef.current) {
       window.clearTimeout(timerRef.current);
       timerRef.current = 0;
     }
-    if (!next) return;
-    if (next === currentRef.current) return;
-    // First hover paints immediately; rapid row-to-row sweeps coalesce cleanly (48ms)
-    // so gliding across 15 songs never triggers 15 overlapping WebGL2 blur renders.
-    if (!currentRef.current) {
+    if (!next) {
+      activeRef.current = false;
+      return;
+    }
+    if (next === currentRef.current) {
+      activeRef.current = true;
+      return;
+    }
+    // First entry (or re-entry after leaving the list) paints immediately so the
+    // previous row's color never flashes on a freshly entered row. Rapid row-to-row
+    // sweeps coalesce briefly (24ms) to avoid queueing overlapping WebGL2 blur renders.
+    if (instant || !activeRef.current || !currentRef.current) {
+      activeRef.current = true;
       currentRef.current = next;
       setThumb(next);
       return;
     }
     timerRef.current = window.setTimeout(() => {
       timerRef.current = 0;
+      activeRef.current = true;
       currentRef.current = next;
       setThumb(next);
-    }, 48);
+    }, 24);
   };
 
   return thumb ? <CoverLight thumb={thumb} /> : null;
@@ -110,7 +120,8 @@ export function MovingLightPaint({ bind }: { bind: MutableRefObject<(thumb: stri
 
 /**
  * A list's moving light. `light` goes in a relative container that also holds the rows; each row's
- * mouseenter calls `hover`, the container's mouseleave calls `leave`.
+ * mouseenter calls `hover`, the container's mouseleave calls `leave`. Also re-syncs cleanly when
+ * the user scrolls the list underneath a stationary pointer so the light never trails or disappears.
  */
 export function useRowLight(): {
   light: ReactNode;
@@ -118,37 +129,80 @@ export function useRowLight(): {
   leave: () => void;
 } {
   const ref = useRef<HTMLSpanElement | null>(null);
-  const paint = useRef<(thumb: string) => void>(() => {});
+  const paint = useRef<(thumb: string, instant?: boolean) => void>(() => {});
   const lastHeight = useRef(0);
-  const hover = (row: HTMLElement, thumb: string | null | undefined): void => {
+  const pointer = useRef<{ x: number; y: number; inside: boolean }>({ x: 0, y: 0, inside: false });
+
+  const placeOn = (row: HTMLElement, thumb: string | null | undefined, snap: boolean): void => {
     const el = ref.current;
     const box = el?.parentElement?.getBoundingClientRect();
     if (!el || !box) return;
     const r = row.getBoundingClientRect();
     const top = Math.round(r.top - box.top);
     const height = Math.round(r.height);
-    const place = (): void => {
+    const apply = (): void => {
       el.style.transform = `translate3d(0, ${top}px, 0)`;
       if (height > 0 && height !== lastHeight.current) {
         lastHeight.current = height;
         el.style.height = `${height}px`;
       }
     };
-    // From off, it appears on its row instead of gliding in from wherever it last was.
-    if (el.classList.contains("is-on")) place();
-    else {
+    const wasOn = el.classList.contains("is-on");
+    if (wasOn && !snap) {
+      apply();
+    } else {
       el.style.transition = "none";
-      place();
+      apply();
       void el.offsetHeight;
       el.style.transition = "";
     }
-    if (thumb) paint.current(thumb);
+    if (thumb) paint.current(thumb, !wasOn || snap);
     el.classList.toggle("is-on", !!thumb);
   };
+
+  const hover = (row: HTMLElement, thumb: string | null | undefined): void => {
+    pointer.current.inside = true;
+    placeOn(row, thumb, false);
+  };
+
   const leave = (): void => {
+    pointer.current.inside = false;
     paint.current("");
     ref.current?.classList.remove("is-on");
   };
+
+  useEffect(() => {
+    let scrollFrame = 0;
+    const onPointerMove = (e: PointerEvent): void => {
+      pointer.current.x = e.clientX;
+      pointer.current.y = e.clientY;
+    };
+    const syncUnderPointer = (): void => {
+      scrollFrame = 0;
+      const el = ref.current;
+      const container = el?.parentElement;
+      if (!el || !container || !pointer.current.inside) return;
+      const hit = document.elementFromPoint(pointer.current.x, pointer.current.y);
+      const row = hit?.closest<HTMLElement>(".tl-row") ?? null;
+      if (row && container.contains(row)) {
+        placeOn(row, row.dataset.rowThumb || "", true);
+      } else {
+        leave();
+      }
+    };
+    const onScroll = (): void => {
+      if (!pointer.current.inside || scrollFrame) return;
+      scrollFrame = requestAnimationFrame(syncUnderPointer);
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      if (scrollFrame) cancelAnimationFrame(scrollFrame);
+    };
+  }, []);
+
   return {
     light: (
       <span ref={ref} aria-hidden className="tl-light">

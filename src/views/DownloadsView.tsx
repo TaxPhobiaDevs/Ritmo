@@ -209,7 +209,7 @@ export function DownloadsView() {
           />
         </div>
       ) : (
-        <div className="relative mt-6" onMouseLeave={rowLight.leave}>
+        <div className="relative isolate mt-6" onMouseLeave={rowLight.leave}>
           {rowLight.light}
           {items.map((item) => (
             <DownloadRow
