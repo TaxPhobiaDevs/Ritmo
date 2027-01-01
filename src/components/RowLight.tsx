@@ -72,10 +72,39 @@ export function HoverLight({ thumb }: { thumb?: string | null }) {
   ) : null;
 }
 
-/** A moving light's paint: the last cover it was given (through `bind`), drawn again only for a new one. */
+/** A moving light's paint: coalesces rapid sweeps so fast hovering across rows never queues WebGL blur storms. */
 export function MovingLightPaint({ bind }: { bind: MutableRefObject<(thumb: string) => void> }) {
   const [thumb, setThumb] = useState<string | null>(null);
-  bind.current = setThumb;
+  const currentRef = useRef<string | null>(null);
+  const timerRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  bind.current = (next: string) => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = 0;
+    }
+    if (!next) return;
+    if (next === currentRef.current) return;
+    // First hover paints immediately; rapid row-to-row sweeps coalesce cleanly (48ms)
+    // so gliding across 15 songs never triggers 15 overlapping WebGL2 blur renders.
+    if (!currentRef.current) {
+      currentRef.current = next;
+      setThumb(next);
+      return;
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = 0;
+      currentRef.current = next;
+      setThumb(next);
+    }, 48);
+  };
+
   return thumb ? <CoverLight thumb={thumb} /> : null;
 }
 
@@ -90,14 +119,20 @@ export function useRowLight(): {
 } {
   const ref = useRef<HTMLSpanElement | null>(null);
   const paint = useRef<(thumb: string) => void>(() => {});
+  const lastHeight = useRef(0);
   const hover = (row: HTMLElement, thumb: string | null | undefined): void => {
     const el = ref.current;
     const box = el?.parentElement?.getBoundingClientRect();
     if (!el || !box) return;
     const r = row.getBoundingClientRect();
+    const top = Math.round(r.top - box.top);
+    const height = Math.round(r.height);
     const place = (): void => {
-      el.style.transform = `translateY(${r.top - box.top}px)`;
-      el.style.height = `${r.height}px`;
+      el.style.transform = `translate3d(0, ${top}px, 0)`;
+      if (height > 0 && height !== lastHeight.current) {
+        lastHeight.current = height;
+        el.style.height = `${height}px`;
+      }
     };
     // From off, it appears on its row instead of gliding in from wherever it last was.
     if (el.classList.contains("is-on")) place();
@@ -110,7 +145,10 @@ export function useRowLight(): {
     if (thumb) paint.current(thumb);
     el.classList.toggle("is-on", !!thumb);
   };
-  const leave = (): void => ref.current?.classList.remove("is-on");
+  const leave = (): void => {
+    paint.current("");
+    ref.current?.classList.remove("is-on");
+  };
   return {
     light: (
       <span ref={ref} aria-hidden className="tl-light">

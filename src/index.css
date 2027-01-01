@@ -1091,8 +1091,10 @@ body.ritmo-dragging * {
   pointer-events: none;
 }
 .tl-light {
+  z-index: 0;
   opacity: 0;
-  transition: transform 240ms var(--ease-enter), height 240ms var(--ease-enter), opacity 320ms ease;
+  will-change: transform, opacity;
+  transition: transform 200ms var(--ease-enter), opacity 260ms ease;
 }
 .tl-light.is-on {
   opacity: 1;

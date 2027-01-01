@@ -559,7 +559,7 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
         if (browsingRef.current) setBrowsing(false);
         landAtOnce.current = true;
         placedFor.current = -1;
-        if (liveAt(linesRef.current, at).focus < 0 && containerRef.current) {
+        if (liveAt(linesRef.current, at).focus <= 0 && containerRef.current) {
           containerRef.current.scrollTop = 0;
         }
       }

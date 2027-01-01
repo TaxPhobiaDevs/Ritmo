@@ -227,9 +227,9 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
 
       <div className="pt-6">
         {tracks.length ? (
-          <div className="relative" onMouseLeave={rowLight.leave}>
+          <div className="relative isolate" onMouseLeave={rowLight.leave}>
             {rowLight.light}
-            <div ref={listRef}>
+            <div ref={listRef} className="relative z-[1]">
               {tracks.map((track, i) => (
                 <div key={rowKey(track.id)} style={sortable.styleFor(i)}>
                   <PlaylistTrackRow

@@ -1566,6 +1566,7 @@ async function fetchLrclib(q: LyricQuery): Promise<ProviderResult | null> {
   const titles = full && full.toLowerCase() !== stripped.toLowerCase() ? [full, stripped] : [stripped];
 
   let plainOnly: ProviderResult | null = null;
+  const primaryArtist = artistNames(q.artist || "")[0] ?? "";
   for (const title of titles) {
     if (artist && q.duration > 0) {
       const album = q.album ? `&album_name=${enc(cleanTitle(q.album))}` : "";
@@ -1584,11 +1585,23 @@ async function fetchLrclib(q: LyricQuery): Promise<ProviderResult | null> {
     if (artist) {
       const results = await lrclibGet(`/search?track_name=${enc(title)}&artist_name=${enc(artist)}`);
       const hit = pickLrclibSearchHit(results, q);
-      if (hit) return hit;
+      if (hit?.lines.length) return hit;
+      plainOnly = plainOnly ?? hit;
+      // Multi-artist credits ("A, B & C") often miss LRCLIB's exact artist_name filter;
+      // retry with the primary artist alone (still validated by namesRecording).
+      if (primaryArtist && primaryArtist.toLowerCase() !== artist.toLowerCase()) {
+        const primaryResults = await lrclibGet(`/search?track_name=${enc(title)}&artist_name=${enc(primaryArtist)}`);
+        const pHit = pickLrclibSearchHit(primaryResults, q);
+        if (pHit?.lines.length) return pHit;
+        plainOnly = plainOnly ?? pHit;
+      }
     }
   }
-  const qResults = await lrclibGet(`/search?q=${enc(`${artist} ${stripped}`.trim())}`);
-  return pickLrclibSearchHit(qResults, q) ?? plainOnly;
+  const qArtist = primaryArtist || artist;
+  const qResults = await lrclibGet(`/search?q=${enc(`${qArtist} ${stripped}`.trim())}`);
+  const qHit = pickLrclibSearchHit(qResults, q);
+  if (qHit?.lines.length) return qHit;
+  return qHit ?? plainOnly;
 }
 
 /**
@@ -1597,26 +1610,30 @@ async function fetchLrclib(q: LyricQuery): Promise<ProviderResult | null> {
  * track — the difference between the studio cut
  * and the sped-up edit that shares its name. With no credit to check, the
  * length has to carry the match: only a record within tolerance.
+ * Falls back to a validated plain-lyrics record when no synced record exists.
  */
 function pickLrclibSearchHit(results: any, q: LyricQuery): ProviderResult | null {
   if (!Array.isArray(results)) return null;
-  const synced = results.filter(
-    (rec: any) =>
-      typeof rec?.syncedLyrics === "string" &&
-      rec.syncedLyrics.trim() &&
-      namesRecording(String(rec?.trackName ?? ""), String(rec?.artistName ?? ""), q, { length: rec?.duration })
+  const pickBest = (pool: any[]): ProviderResult | null => {
+    if (!pool.length) return null;
+    const credited = artistNames(q.artist || "").length > 0;
+    const seconds = Math.round(q.duration);
+    if (seconds <= 0) return credited ? lyricsFromLrclibRecord(pool[0]) : null;
+    const near = pool.filter((rec: any) => withinTolerance(rec?.duration, seconds));
+    if (!credited && !near.length) return null;
+    const candidates = near.length ? near : pool;
+    const best = candidates.reduce((a: any, b: any) =>
+      Math.abs((b?.duration ?? 1e9) - seconds) < Math.abs((a?.duration ?? 1e9) - seconds) ? b : a
+    );
+    return lyricsFromLrclibRecord(best);
+  };
+  const matching = results.filter((rec: any) =>
+    namesRecording(String(rec?.trackName ?? ""), String(rec?.artistName ?? ""), q, { length: rec?.duration })
   );
-  if (!synced.length) return null;
-  const credited = artistNames(q.artist || "").length > 0;
-  const seconds = Math.round(q.duration);
-  if (seconds <= 0) return credited ? lyricsFromLrclibRecord(synced[0]) : null;
-  const near = synced.filter((rec: any) => withinTolerance(rec?.duration, seconds));
-  if (!credited && !near.length) return null;
-  const pool = near.length ? near : synced;
-  const best = pool.reduce((a: any, b: any) =>
-    Math.abs((b?.duration ?? 1e9) - seconds) < Math.abs((a?.duration ?? 1e9) - seconds) ? b : a
-  );
-  return lyricsFromLrclibRecord(best);
+  const synced = matching.filter((rec: any) => typeof rec?.syncedLyrics === "string" && rec.syncedLyrics.trim());
+  if (synced.length) return pickBest(synced);
+  const plain = matching.filter((rec: any) => typeof rec?.plainLyrics === "string" && rec.plainLyrics.trim());
+  return pickBest(plain);
 }
 
 /* -------------------------------- lrc.red -------------------------------- */

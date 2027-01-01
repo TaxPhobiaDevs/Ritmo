@@ -117,7 +117,7 @@ export function TrackList({
           <div className="w-11 shrink-0 text-right">Time</div>
         </div>
       )}
-      <div className="relative" onMouseLeave={rowLight.leave}>
+      <div className="relative isolate" onMouseLeave={rowLight.leave}>
         {rowLight.light}
         {tracks.map((track, i) => (
           <Fragment key={`${track.id}-${i}`}>
@@ -131,7 +131,7 @@ export function TrackList({
               showAlbum={showAlbum}
               onHover={rowLight.hover}
             />
-            {i < tracks.length - 1 && <div className="h-px bg-ink-hi/[0.05] ml-[120px] mr-3" />}
+            {i < tracks.length - 1 && <div className="relative z-[1] h-px bg-ink-hi/[0.05] ml-[120px] mr-3" />}
           </Fragment>
         ))}
       </div>

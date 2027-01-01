@@ -219,10 +219,13 @@ export function DitherGlow({
           return;
         }
         // Onto whole device pixels where the box itself sits between two (no scaling transform on it).
-        const rect = el.getBoundingClientRect();
-        const unscaled = Math.abs(rect.width - width) < 0.5;
-        const shiftX = unscaled ? (Math.round(rect.left * dpr) - rect.left * dpr) / dpr : 0;
-        const shiftY = unscaled ? (Math.round(rect.top * dpr) - rect.top * dpr) / dpr : 0;
+        // Heavily blurred covers (e.g. gliding .cover-light rows) skip subpixel rect snapping so
+        // mid-transition transforms never jitter the canvas position.
+        const skipSnap = Boolean(spec.src && spec.blur >= 10);
+        const rect = skipSnap ? null : el.getBoundingClientRect();
+        const unscaled = rect ? Math.abs(rect.width - width) < 0.5 : false;
+        const shiftX = rect && unscaled ? (Math.round(rect.left * dpr) - rect.left * dpr) / dpr : 0;
+        const shiftY = rect && unscaled ? (Math.round(rect.top * dpr) - rect.top * dpr) / dpr : 0;
         c.width = out.bitmap.width;
         c.height = out.bitmap.height;
         cx.transferFromImageBitmap(out.bitmap);
