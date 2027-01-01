@@ -16,6 +16,8 @@ import { PAGE_TITLE_SIZE, shortTitle, titleSource, titleStep } from "../lib/form
 import { pageColors, useArtworkPalette } from "../lib/palette";
 import { upgradeArtwork } from "../lib/artwork";
 import { HERO_SHADE, PageShade } from "../components/PlaylistHero";
+import { AnimatedArtworkOverlay } from "../components/AnimatedArtwork";
+import { useAlbumCanvas } from "../lib/canvas";
 import { queueAlbum } from "../lib/album";
 import { usePlayer, useTrackPlayback } from "../stores/player";
 import { useUI } from "../stores/ui";
@@ -34,11 +36,13 @@ export function AlbumView({ albumId }: { albumId: string }) {
   const [aboutClipped, setAboutClipped] = useState(false);
   const playQueue = usePlayer((s) => s.playQueue);
   const navigate = useUI((s) => s.navigate);
+  const nowPlayingOpen = useUI((s) => s.nowPlayingOpen);
 
   // The whole page wears the artwork's colour: page-tint paints the host with
   // the per-page ArtworkPalette CSS variables, then the hero gradients read
   // from the same wash + accent.
   const pagePalette = useArtworkPalette(data?.album.thumb ?? null);
+  const albumCanvas = useAlbumCanvas(data?.album.title, data?.album.artist);
 
   useEffect(() => {
     let cancelled = false;
@@ -105,7 +109,10 @@ export function AlbumView({ albumId }: { albumId: string }) {
       <div className="relative -mx-10 overflow-hidden">
         <div className="absolute inset-0">
           {album.thumb ? (
-            <img src={upgradeArtwork(album.thumb, 1200)} alt="" className="w-full h-full object-cover" />
+            <>
+              <img src={upgradeArtwork(album.thumb, 1200)} alt="" className="w-full h-full object-cover" />
+              <AnimatedArtworkOverlay clip={albumCanvas} active={!nowPlayingOpen} pauseOffscreen />
+            </>
           ) : (
             <div className="w-full h-full bg-ink-hi/[0.04] grid place-items-center">
               <Disc3 className="w-12 h-12 text-ink-hi/30" />

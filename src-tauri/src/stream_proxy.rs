@@ -16,6 +16,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,12 +33,22 @@ use serde::{Deserialize, Serialize};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(20);
 const SERVED_MAX: usize = 500;
 const LOCAL_CHUNK_BYTES: usize = 64 * 1024;
+const STREAM_CHANNEL_CAPACITY: usize = 32;
+const TRACK_BUFFER_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const TRACK_BUFFER_MAX_ENTRIES: usize = 2;
+/// Bounded Range sizes to avoid YouTube/googlevideo throttling on open-ended requests:
+/// first chunk is 256 KB for instant GStreamer pre-roll, subsequent chunks are 1 MB so a
+/// full 3-4 MB track finishes quickly without triggering IOS/VISIONOS chunk-size 403s or
+/// opening concurrent upstream connections.
+const INITIAL_RANGE_CHUNK_BYTES: u64 = 256 * 1024;
+const NEXT_RANGE_CHUNK_BYTES: u64 = 1024 * 1024;
 const PASSTHROUGH_HEADERS: [&str; 4] = ["content-type", "content-length", "content-range", "accept-ranges"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,10 +101,49 @@ impl ServedCache {
     }
 }
 
+struct TrackBuffer {
+    content_type: String,
+    total_len: u64,
+    data: RwLock<Vec<u8>>,
+    done: AtomicBool,
+    failed: AtomicBool,
+    notify: Notify,
+}
+
+#[derive(Default)]
+struct BufferCache {
+    map: HashMap<String, Arc<TrackBuffer>>,
+    order: VecDeque<String>,
+}
+
+impl BufferCache {
+    fn get(&self, key: &str) -> Option<Arc<TrackBuffer>> {
+        self.map
+            .get(key)
+            .filter(|b| !b.failed.load(AtomicOrdering::Acquire))
+            .cloned()
+    }
+
+    fn insert(&mut self, key: String, buf: Arc<TrackBuffer>) {
+        if !self.map.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        self.map.insert(key, buf);
+        while self.map.len() > TRACK_BUFFER_MAX_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 struct ProxyInner {
     backend: Arc<dyn StreamBackend>,
     client: reqwest::Client,
     served: Mutex<ServedCache>,
+    buffers: Mutex<BufferCache>,
 }
 
 #[derive(Clone)]
@@ -112,12 +162,14 @@ impl StreamProxy {
         let port = addr.port();
 
         let client = reqwest::Client::builder()
-            .connect_timeout(UPSTREAM_TIMEOUT)
+            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+            .tcp_nodelay(true)
+            .tcp_keepalive(Some(Duration::from_secs(30)))
             .no_gzip()
             .no_brotli()
             .no_deflate()
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(45))
             .build()
             .map_err(|e| format!("stream proxy http client failed: {e}"))?;
 
@@ -125,6 +177,7 @@ impl StreamProxy {
             backend,
             client,
             served: Mutex::new(ServedCache::default()),
+            buffers: Mutex::new(BufferCache::default()),
         });
 
         tokio::spawn(async move {
@@ -133,6 +186,7 @@ impl StreamProxy {
                     Ok(conn) => conn,
                     Err(_) => continue,
                 };
+                let _ = stream.set_nodelay(true);
                 let io = TokioIo::new(stream);
                 let inner_clone = Arc::clone(&inner);
                 tokio::spawn(async move {
@@ -333,6 +387,7 @@ fn json_response(status: StatusCode, body: String) -> Response<BoxBody<Bytes, st
 async fn serve_local_file(
     file_path: Option<String>,
     range_header: Option<&str>,
+    head_only: bool,
 ) -> Response<BoxBody<Bytes, std::io::Error>> {
     let Some(path_str) = file_path else {
         return text_response(StatusCode::NOT_FOUND, "local file missing");
@@ -365,11 +420,28 @@ async fn serve_local_file(
     };
 
     let length = if size == 0 { 0 } else { end - start + 1 };
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(CACHE_CONTROL, "private, max-age=3600")
+        .header(ACCEPT_RANGES, "bytes")
+        .header(CONTENT_TYPE, audio_mime(path))
+        .header(CONTENT_LENGTH, length.to_string());
+    if let Some(cr) = content_range {
+        builder = builder.header(CONTENT_RANGE, cr);
+    }
+    if head_only {
+        return builder
+            .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+            .unwrap();
+    }
+
     if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
         return text_response(StatusCode::INTERNAL_SERVER_ERROR, "seek error");
     }
 
-    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(8);
+    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(STREAM_CHANNEL_CAPACITY);
     tokio::spawn(async move {
         let mut remaining = length;
         let mut buf = vec![0u8; LOCAL_CHUNK_BYTES];
@@ -397,16 +469,6 @@ async fn serve_local_file(
     });
     let body = BodyExt::boxed(StreamBody::new(stream));
 
-    let mut builder = Response::builder()
-        .status(status)
-        .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(CACHE_CONTROL, "no-store")
-        .header(ACCEPT_RANGES, "bytes")
-        .header(CONTENT_TYPE, audio_mime(path))
-        .header(CONTENT_LENGTH, length.to_string());
-    if let Some(cr) = content_range {
-        builder = builder.header(CONTENT_RANGE, cr);
-    }
     builder.body(body).unwrap()
 }
 
@@ -441,14 +503,119 @@ async fn serve_local_file_pcm(
     builder.body(BodyExt::boxed(StreamBody::new(stream))).unwrap()
 }
 
+fn is_open_start_range(range: Option<&str>) -> bool {
+    match range.map(str::trim) {
+        None | Some("") | Some("bytes=0-") => true,
+        _ => false,
+    }
+}
+
+fn serve_track_buffer(
+    buf: Arc<TrackBuffer>,
+    range_header: Option<&str>,
+    head_only: bool,
+) -> Response<BoxBody<Bytes, std::io::Error>> {
+    let size = buf.total_len;
+    let (status, start, end, content_range) = match parse_byte_range(range_header, size) {
+        ByteRange::Unsatisfiable => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(CONTENT_RANGE, format!("bytes */{size}"))
+                .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+                .unwrap();
+        }
+        ByteRange::Full => (StatusCode::OK, 0, size.saturating_sub(1), None),
+        ByteRange::Partial { start, end } => (
+            StatusCode::PARTIAL_CONTENT,
+            start,
+            end,
+            Some(format!("bytes {start}-{end}/{size}")),
+        ),
+    };
+
+    let length = if size == 0 { 0 } else { end - start + 1 };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(CACHE_CONTROL, "private, max-age=3600")
+        .header(ACCEPT_RANGES, "bytes")
+        .header(CONTENT_TYPE, buf.content_type.as_str())
+        .header(CONTENT_LENGTH, length.to_string());
+    if let Some(cr) = content_range {
+        builder = builder.header(CONTENT_RANGE, cr);
+    }
+    if head_only || length == 0 {
+        return builder
+            .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+            .unwrap();
+    }
+
+    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(STREAM_CHANNEL_CAPACITY);
+    tokio::spawn(async move {
+        let mut cursor = start as usize;
+        let target_end = (end as usize) + 1;
+        while cursor < target_end {
+            // Register notification before checking length to avoid missed wakeups.
+            let notified = buf.notify.notified();
+            let slice_opt = {
+                let data = buf.data.read().await;
+                if cursor < data.len() {
+                    let avail = data.len().min(target_end);
+                    let chunk_end = avail.min(cursor + LOCAL_CHUNK_BYTES);
+                    Some(Bytes::copy_from_slice(&data[cursor..chunk_end]))
+                } else {
+                    None
+                }
+            };
+            if let Some(chunk) = slice_opt {
+                cursor += chunk.len();
+                if tx.send(Ok(Frame::data(chunk))).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            if buf.failed.load(AtomicOrdering::Acquire) {
+                let _ = tx
+                    .send(Err(std::io::Error::other("upstream buffer failed")))
+                    .await;
+                break;
+            }
+            if buf.done.load(AtomicOrdering::Acquire) {
+                break;
+            }
+            if tokio::time::timeout(UPSTREAM_TIMEOUT, notified).await.is_err() {
+                let _ = tx
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "upstream buffer timed out",
+                    )))
+                    .await;
+                break;
+            }
+        }
+    });
+
+    let stream_out = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    builder.body(BodyExt::boxed(StreamBody::new(stream_out))).unwrap()
+}
+
 async fn fetch_upstream(
     client: &reqwest::Client,
     stream_url: &str,
     range: Option<&str>,
     user_agent: Option<&str>,
+    head_only: bool,
 ) -> Result<reqwest::Response, String> {
     let ua = user_agent.filter(|s| !s.is_empty()).unwrap_or(CHROME_UA);
-    let mut req = client.get(stream_url).header(USER_AGENT, ua);
+    let mut req = if head_only {
+        client.head(stream_url)
+    } else {
+        client.get(stream_url)
+    }
+    .header(USER_AGENT, ua);
     if let Some(r) = range {
         req = req.header(RANGE, r);
     }
@@ -462,6 +629,7 @@ async fn handle_request(
     req: Request<hyper::body::Incoming>,
     inner: Arc<ProxyInner>,
 ) -> Response<BoxBody<Bytes, std::io::Error>> {
+    let head_only = req.method() == hyper::Method::HEAD;
     let origin = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok());
     let host = req.headers().get(HOST).and_then(|v| v.to_str().ok());
     if !origin_allowed(origin, host) {
@@ -515,7 +683,7 @@ async fn handle_request(
         if pcm_mode {
             return serve_local_file_pcm(local_path, seek_sec).await;
         }
-        return serve_local_file(local_path, range.as_deref()).await;
+        return serve_local_file(local_path, range.as_deref(), head_only).await;
     }
 
     let Some(tid) = track_id else {
@@ -546,7 +714,7 @@ async fn handle_request(
             }
             served.insert(uri_str, identity);
         }
-        return serve_local_file(Some(downloaded_file), range.as_deref()).await;
+        return serve_local_file(Some(downloaded_file), range.as_deref(), head_only).await;
     }
 
     // Metadata-only loudness lookup.
@@ -560,22 +728,80 @@ async fn handle_request(
         };
     }
 
-    // Resolve stream URL + single 403 self-heal retry.
+    // Resolve stream URL + single transient transport retry + single 403 self-heal retry.
     let mut stream = match inner.backend.resolve_stream(tid.clone(), false, max_kbps).await {
         Ok(s) => s,
         Err(_) => return text_response(StatusCode::BAD_GATEWAY, "proxy error"),
     };
 
+    // Check mid-song rendition guard & in-memory track buffer BEFORE hitting upstream.
+    // This turns GStreamer's 20+ sequential Range seeks into instant RAM reads (<1ms).
+    let pre_itag = stream
+        .itag
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "?".to_string());
+    let pre_clen = stream
+        .clen
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "?".to_string());
+    let pre_identity = format!("{pre_itag}:{pre_clen}");
+    let buf_key = format!("{uri_str}|{pre_identity}");
+    if let Some(cached_buf) = inner.buffers.lock().await.get(&buf_key) {
+        {
+            let mut served = inner.served.lock().await;
+            if is_mid_song_range(range.as_deref()) {
+                if let Some(before) = served.get(&uri_str) {
+                    if before != &pre_identity {
+                        return Response::builder()
+                            .status(StatusCode::CONFLICT)
+                            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+                            .unwrap();
+                    }
+                }
+            }
+            served.insert(uri_str, pre_identity);
+        }
+        return serve_track_buffer(cached_buf, range.as_deref(), head_only);
+    }
+
+    // Use a bounded initial Range (0..256KB) for open-start requests on known-size tracks so
+    // googlevideo.com serves at full line speed instead of throttling open-ended streams (~30 KB/s).
+    let use_chunked_buffer = !head_only
+        && is_open_start_range(range.as_deref())
+        && stream
+            .clen
+            .is_some_and(|n| n > 0 && n <= TRACK_BUFFER_MAX_BYTES);
+    let initial_upstream_range: Option<String> = if use_chunked_buffer {
+        let clen = stream.clen.unwrap();
+        let first_end = (INITIAL_RANGE_CHUNK_BYTES - 1).min(clen - 1);
+        Some(format!("bytes=0-{first_end}"))
+    } else {
+        range.clone()
+    };
+
     let mut upstream = match fetch_upstream(
         &inner.client,
         &stream.url,
-        range.as_deref(),
+        initial_upstream_range.as_deref(),
         stream.user_agent.as_deref(),
+        head_only,
     )
     .await
     {
         Ok(r) => r,
-        Err(_) => return text_response(StatusCode::BAD_GATEWAY, "proxy error"),
+        Err(_) => match fetch_upstream(
+            &inner.client,
+            &stream.url,
+            initial_upstream_range.as_deref(),
+            stream.user_agent.as_deref(),
+            head_only,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => return text_response(StatusCode::BAD_GATEWAY, "proxy error"),
+        },
     };
 
     if upstream.status() == reqwest::StatusCode::FORBIDDEN {
@@ -584,8 +810,9 @@ async fn handle_request(
             match fetch_upstream(
                 &inner.client,
                 &stream.url,
-                range.as_deref(),
+                initial_upstream_range.as_deref(),
                 stream.user_agent.as_deref(),
+                head_only,
             )
             .await
             {
@@ -627,14 +854,178 @@ async fn handle_request(
                 }
             }
         }
-        served.insert(uri_str, identity);
+        served.insert(uri_str.clone(), identity.clone());
     }
 
     let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+
+    // For full-track requests (range=none or bytes=0-) within TRACK_BUFFER_MAX_BYTES,
+    // download into an in-memory TrackBuffer in bounded Range chunks (256KB then 1MB)
+    // so googlevideo.com never throttles the stream and GStreamer seeks hit RAM (<1ms).
+    let upstream_total_from_range = upstream
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.rsplit_once('/'))
+        .and_then(|(_, total)| total.parse::<u64>().ok());
+    let upstream_clen = upstream_total_from_range
+        .or_else(|| {
+            if status == StatusCode::OK {
+                upstream
+                    .headers()
+                    .get(CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+            } else {
+                None
+            }
+        })
+        .or(stream.clen);
+    if !head_only
+        && is_open_start_range(range.as_deref())
+        && (status == StatusCode::OK || status == StatusCode::PARTIAL_CONTENT)
+    {
+        if let Some(total_len) = upstream_clen.filter(|&n| n > 0 && n <= TRACK_BUFFER_MAX_BYTES) {
+            let content_type = upstream
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| stream.mime.clone());
+            let buf = Arc::new(TrackBuffer {
+                content_type,
+                total_len,
+                data: RwLock::new(Vec::with_capacity(total_len as usize)),
+                done: AtomicBool::new(false),
+                failed: AtomicBool::new(false),
+                notify: Notify::new(),
+            });
+            let key = format!("{uri_str}|{identity}");
+            inner.buffers.lock().await.insert(key, Arc::clone(&buf));
+
+            let bg_buf = Arc::clone(&buf);
+            let bg_client = inner.client.clone();
+            let bg_backend = Arc::clone(&inner.backend);
+            let bg_tid_req = tid.clone();
+            let bg_max_kbps = max_kbps;
+            let bg_itag = stream.itag;
+            let mut bg_url = stream.url.clone();
+            let mut bg_ua = stream.user_agent.clone();
+            let first_was_partial = status == StatusCode::PARTIAL_CONTENT && use_chunked_buffer;
+            tokio::spawn(async move {
+                // Drain the initial response (either 256KB chunk or full 200 body).
+                let mut current_res = upstream;
+                let mut refreshed = false;
+                loop {
+                    let mut byte_stream = current_res.bytes_stream();
+                    let mut stream_ok = true;
+                    loop {
+                        match tokio::time::timeout(UPSTREAM_TIMEOUT, byte_stream.next()).await {
+                            Ok(Some(Ok(chunk))) => {
+                                if !chunk.is_empty() {
+                                    let mut data = bg_buf.data.write().await;
+                                    data.extend_from_slice(&chunk);
+                                    drop(data);
+                                    bg_buf.notify.notify_waiters();
+                                }
+                            }
+                            Ok(Some(Err(_))) | Err(_) => {
+                                stream_ok = false;
+                                break;
+                            }
+                            Ok(None) => break,
+                        }
+                    }
+                    if !stream_ok {
+                        bg_buf.failed.store(true, AtomicOrdering::Release);
+                        bg_buf.notify.notify_waiters();
+                        return;
+                    }
+
+                    let downloaded = bg_buf.data.read().await.len() as u64;
+                    if !first_was_partial || downloaded >= total_len {
+                        bg_buf.done.store(true, AtomicOrdering::Release);
+                        bg_buf.notify.notify_waiters();
+                        return;
+                    }
+
+                    // Stop downloading if this buffer was evicted and no reader is attached.
+                    if Arc::strong_count(&bg_buf) == 1 {
+                        bg_buf.failed.store(true, AtomicOrdering::Release);
+                        return;
+                    }
+
+                    let next_end = (downloaded + NEXT_RANGE_CHUNK_BYTES - 1).min(total_len - 1);
+                    let next_range = format!("bytes={downloaded}-{next_end}");
+                    let open_range = format!("bytes={downloaded}-");
+                    let mut next_res = fetch_upstream(
+                        &bg_client,
+                        &bg_url,
+                        Some(&next_range),
+                        bg_ua.as_deref(),
+                        false,
+                    )
+                    .await;
+                    if !matches!(&next_res, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
+                        // Fallback 1: try open-ended Range from the same URL (some IOS renditions reject bounded ranges).
+                        let open_try = fetch_upstream(
+                            &bg_client,
+                            &bg_url,
+                            Some(&open_range),
+                            bg_ua.as_deref(),
+                            false,
+                        )
+                        .await;
+                        if matches!(&open_try, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
+                            next_res = open_try;
+                        } else if !refreshed {
+                            // Fallback 2: re-resolve a fresh URL for the same rendition.
+                            refreshed = true;
+                            if let Ok(fresh) = bg_backend.resolve_stream(bg_tid_req.clone(), true, bg_max_kbps).await {
+                                if fresh.itag == bg_itag && fresh.clen.map_or(true, |c| c == total_len) {
+                                    bg_url = fresh.url;
+                                    bg_ua = fresh.user_agent;
+                                    next_res = fetch_upstream(
+                                        &bg_client,
+                                        &bg_url,
+                                        Some(&next_range),
+                                        bg_ua.as_deref(),
+                                        false,
+                                    )
+                                    .await;
+                                    if !matches!(&next_res, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
+                                        next_res = fetch_upstream(
+                                            &bg_client,
+                                            &bg_url,
+                                            Some(&open_range),
+                                            bg_ua.as_deref(),
+                                            false,
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    current_res = match next_res {
+                        Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT => r,
+                        _ => {
+                            bg_buf.failed.store(true, AtomicOrdering::Release);
+                            bg_buf.notify.notify_waiters();
+                            return;
+                        }
+                    };
+                }
+            });
+
+            return serve_track_buffer(buf, range.as_deref(), false);
+        }
+    }
+
     let mut builder = Response::builder()
         .status(status)
         .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(CACHE_CONTROL, "no-store");
+        .header(CACHE_CONTROL, "private, max-age=3600");
 
     let mut saw_accept_ranges = false;
     for h in PASSTHROUGH_HEADERS {
@@ -653,8 +1044,14 @@ async fn handle_request(
         builder = builder.header(ACCEPT_RANGES, "bytes");
     }
 
+    if head_only {
+        return builder
+            .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+            .unwrap();
+    }
+
     // Stream upstream chunks with a 20s idle watchdog and backpressure.
-    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(8);
+    let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(STREAM_CHANNEL_CAPACITY);
     tokio::spawn(async move {
         let mut byte_stream = upstream.bytes_stream();
         loop {

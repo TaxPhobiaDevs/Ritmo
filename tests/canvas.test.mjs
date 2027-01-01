@@ -28,7 +28,7 @@ async function load() {
   fs.writeFileSync(outfile, outputFiles[0].text);
   return require(outfile);
 }
-const { appleScore, hlsVariant, hlsSingleFile, artistArtworkFor } = await load();
+const { appleScore, hlsVariant, hlsSingleFile, artistArtworkFor, albumCanvasFor } = await load();
 
 test("Apple: the artist is a gate, the title and album score, compilations are out", () => {
   const hit = (name, artistName, albumName) => ({ name, artistName, albumName });
@@ -156,4 +156,74 @@ test("Motion clips on an iPhone, where MediaSource doesn't exist", (t) => {
   const desktop = video();
   playFragmented(desktop, "https://cdn.example/clip.mp4")();
   assert.equal(desktop.disableRemotePlayback, undefined, "desktop is unchanged");
+
+  let unsupportedErr = 0;
+  globalThis.MediaSource = class extends EventTarget {
+    static isTypeSupported() { return false; }
+  };
+  const noCodec = video();
+  playFragmented(noCodec, "https://cdn.example/clip.mp4", () => true, () => { unsupportedErr++; })();
+  assert.equal(noCodec.src, "", "unsupported H.264 codec does not attach a broken MediaSource");
+  assert.equal(unsupportedErr, 1, "onError fires so UI falls back to static artwork");
+});
+
+test("albumCanvasFor resolves Apple album motion artwork with caching and falls back to Tidal", async (t) => {
+  const host = "https://a.itunes.apple.com";
+  const masterUrl = `${host}/alb/master.m3u8`;
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+  let appleSearchCalls = 0;
+
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u === "https://music.apple.com/us/browse") return new Response("/assets/index-demo.js");
+    if (u === "https://music.apple.com/assets/index-demo.js") return new Response(`eyJ9.${payload}.signature`);
+    if (u.includes("amp-api.music.apple.com") && u.includes("/search")) {
+      appleSearchCalls++;
+      if (u.includes("After+Hours")) {
+        return Response.json({
+          results: {
+            albums: {
+              data: [{
+                id: "9001",
+                attributes: {
+                  name: "After Hours",
+                  artistName: "The Weeknd",
+                  editorialVideo: { motionDetailSquare: { video: masterUrl } },
+                },
+              }],
+            },
+          },
+        });
+      }
+      return Response.json({ results: { albums: { data: [] } } });
+    }
+    if (u === masterUrl) return new Response(MASTER.replaceAll("https://cdn.example", host));
+    if (u === `${host}/alb/clip_1080_low.m3u8`) {
+      return new Response('#EXTM3U\n#EXT-X-MAP:URI="album.mp4",BYTERANGE="40@0"\n#EXTINF:4\n#EXT-X-BYTERANGE:80@40\nalbum.mp4');
+    }
+    if (u.startsWith("https://api.tidal.com/v1/search")) {
+      return Response.json({
+        albums: {
+          items: [{
+            title: "Tidal Only Album",
+            artists: [{ name: "Tidal Artist" }],
+            videoCover: "11111111-2222-3333-4444-555555555555",
+          }],
+        },
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const first = await albumCanvasFor("After Hours", "The Weeknd");
+  assert.deepEqual(first, { url: `${host}/alb/album.mp4`, source: "apple" });
+  const second = await albumCanvasFor("After Hours", "The Weeknd");
+  assert.deepEqual(second, first);
+  assert.equal(appleSearchCalls, 1, "album canvas lookup is cached");
+
+  const tidal = await albumCanvasFor("Tidal Only Album", "Tidal Artist");
+  assert.deepEqual(tidal, {
+    url: "https://resources.tidal.com/videos/11111111/2222/3333/4444/555555555555/1280x1280.mp4",
+    source: "tidal",
+  });
 });

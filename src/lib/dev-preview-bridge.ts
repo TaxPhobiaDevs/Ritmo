@@ -263,6 +263,7 @@ function createDevPreviewApi(platform: string): RitmoApi {
     localArtBytes: async (thumb: string) => base64ToBytes(await rpc("library:artbytes", thumb)),
     remoteArtBytes: async (url: string) => base64ToBytes(await rpc("art:remoteBytes", url)),
     getCanvas: (q) => rpc("canvas:get", q),
+    getAlbumCanvas: (q) => rpc("canvas:album", q),
     getArtistArtwork: (name: string, animate: boolean): Promise<ArtistArtwork | null> =>
       rpc("canvas:artistArtwork", name, animate),
 

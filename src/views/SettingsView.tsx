@@ -1485,8 +1485,12 @@ function DisplayPane() {
         <Row
           icon={Clapperboard}
           title="Animated cover art"
-          note="Play canvas clips in place of the still cover"
-          toggle={{ checked: s.animatedCanvas, onChange: s.setAnimatedCanvas }}
+          note={
+            s.reduceAnimation
+              ? "Paused while Reduce animation is on"
+              : "Play animated artwork in Now Playing and album headers"
+          }
+          toggle={{ checked: s.animatedCanvas, onChange: s.setAnimatedCanvas, disabled: s.reduceAnimation }}
         />
         <Row
           icon={Image}

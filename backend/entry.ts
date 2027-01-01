@@ -629,6 +629,10 @@ export async function dispatch(method: string, params: unknown[]): Promise<unkno
       const q = (params[0] as { title?: string; artist?: string; album?: string }) ?? {};
       return canvas.canvasFor(strArg(q.title), strArg(q.artist), q.album ? strArg(q.album) : undefined);
     }
+    case "canvas:album": {
+      const q = (params[0] as { album?: string; artist?: string }) ?? {};
+      return canvas.albumCanvasFor(strArg(q.album), strArg(q.artist));
+    }
     case "canvas:artistArtwork":
       return typeof params[0] === "string" && params[0].trim() && params[0].length <= 200 && params[0] !== "Unknown artist"
         ? canvas.artistArtworkFor(params[0].trim(), params[1] === true)
