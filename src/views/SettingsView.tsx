@@ -1441,7 +1441,7 @@ function LyricsPane() {
   const off = !s.syncedLyrics;
   const shift = describeLyricsShift(s.lyricsOffset);
   return (
-    <Group note={off ? "Blur, romanized lyrics and timing work while synced lyrics are on." : undefined}>
+    <Group note={off ? "Blur and timing work while synced lyrics are on." : undefined}>
       <Row icon={ListMusic} title="Synced lyrics" note="Highlight the current line and auto-scroll" toggle={{ checked: s.syncedLyrics, onChange: s.setSyncedLyrics }} />
       <Row
         icon={Droplets}
@@ -1452,8 +1452,8 @@ function LyricsPane() {
       <Row
         icon={Languages}
         title="Romanized lyrics"
-        note="Show a Latin-letters reading under lyrics in other scripts, like Hindi, Telugu or Korean"
-        toggle={{ checked: s.romanizeLyrics, onChange: s.setRomanizeLyrics, disabled: off }}
+        note="Show a Latin-letters reading under lyrics in other scripts, like Japanese, Korean or Hindi"
+        toggle={{ checked: s.romanizeLyrics, onChange: s.setRomanizeLyrics }}
       />
       <Row
         icon={Timer}

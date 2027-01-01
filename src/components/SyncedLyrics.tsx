@@ -27,7 +27,7 @@ import {
 import { getPlaybackPosition } from "../lib/audio";
 import { isMobile, isTouch } from "../lib/platform";
 import { visibleLyricLines } from "../lib/lyricsLines";
-import { romanize } from "../lib/romanize";
+import { resolveRomanization } from "../lib/romanize";
 import { LYRICS_LOADING_LINES, pickLyricsLine } from "../lib/lyricsPhrases";
 import {
   BACKING_LEAD_MS,
@@ -83,15 +83,15 @@ interface LyricsViewProps {
 
 type LyricsVariant = "compact" | "large" | "hero";
 
-/** Background vocals and romanized readings: a quieter line under the lyric. */
+/** Subtle romanized pronunciation line under non-Latin lyrics. */
 function subLineClass(variant: LyricsVariant): string {
   switch (variant) {
     case "hero":
-      return "font-display text-[clamp(17px,1.9vw,28px)] leading-[1.3] font-bold";
+      return "font-display text-[clamp(14px,1.45vw,21px)] leading-[1.35] font-medium tracking-[-0.01em]";
     case "large":
-      return "font-display text-[22px] leading-[1.3] font-bold";
+      return "font-display text-[17px] leading-[1.35] font-medium tracking-[-0.01em]";
     default:
-      return "font-display text-[15px] leading-[1.35] font-bold";
+      return "font-display text-[13px] leading-[1.35] font-medium";
   }
 }
 
@@ -314,7 +314,7 @@ function PlainLines({
               );
             }
             const rtl = RTL.test(entry.text);
-            const roman = romanOn ? (entry.roman ?? romanize(entry.text)) : null;
+            const roman = romanOn ? resolveRomanization(entry.text, entry.roman) : null;
             return (
               <p
                 key={i}
@@ -322,7 +322,7 @@ function PlainLines({
                 className={`${sizeClass} text-ink-hi/90 select-text ${rtl ? "text-right" : "text-left"}`}
               >
                 <span>{entry.text}</span>
-                {roman && <span className={`block mt-1 text-ink-hi/55 ${subClass}`}>{roman}</span>}
+                {roman && <span className={`block mt-1 text-ink-hi/48 ${subClass}`}>{roman}</span>}
               </p>
             );
           })}
@@ -541,6 +541,33 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
     clearFans();
   }, [clearFans]);
 
+  // The first placement, and the first after being hidden, land at once rather
+  // than glide. Spent only when a placement actually runs: one superseded by a
+  // newer line before its frame keeps it for the one that replaces it.
+  const landAtOnce = useRef(true);
+  const placedFor = useRef(-1);
+  const wasBrowsing = useRef(false);
+
+  // Track last painted clock so backward jumps (repeat-one loop or seek to 0:00)
+  // immediately cancel any glide, clear browsing, and snap back to the top.
+  const prevClockRef = useRef((position - offset) * 1000);
+  const handleBackwardJump = useCallback(
+    (at: number): void => {
+      if (at < prevClockRef.current - 1500) {
+        glide.current = null;
+        clearFans();
+        if (browsingRef.current) setBrowsing(false);
+        landAtOnce.current = true;
+        placedFor.current = -1;
+        if (liveAt(linesRef.current, at).focus < 0 && containerRef.current) {
+          containerRef.current.scrollTop = 0;
+        }
+      }
+      prevClockRef.current = at;
+    },
+    [clearFans],
+  );
+
   // Every frame while it plays: who's being sung, what's moving on them, and the glide.
   useEffect(() => {
     if (!playing) {
@@ -549,23 +576,21 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
     }
     return visibleActivity.runFrames((now) => {
       const at = clock();
+      handleBackwardJump(at);
       refreshLive(at);
       paintAll(at);
       stepGlide(now);
     });
-  }, [playing, clock, refreshLive, paintAll, stepGlide, finishGlide]);
+  }, [playing, clock, handleBackwardJump, refreshLive, paintAll, stepGlide, finishGlide]);
 
   // Paused, seeking or coming back: the clock moved without a frame to say so.
   useEffect(() => {
     const at = (position - offset) * 1000;
+    handleBackwardJump(at);
     refreshLive(at);
     paintAll(at);
-  }, [position, offset, lines, refreshLive, paintAll]);
+  }, [position, offset, lines, handleBackwardJump, refreshLive, paintAll]);
 
-  // The first placement, and the first after being hidden, land at once rather
-  // than glide. Spent only when a placement actually runs: one superseded by a
-  // newer line before its frame keeps it for the one that replaces it.
-  const landAtOnce = useRef(true);
   useEffect(() => {
     if (windowVisible) return;
     finishGlide();
@@ -573,15 +598,20 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
   }, [windowVisible, finishGlide]);
 
   // The panel follows the row it's heading for; a handover glides.
-  const placedFor = useRef(-1);
-  const wasBrowsing = useRef(false);
   useLayoutEffect(() => {
     if (browsing || !windowVisible) {
       wasBrowsing.current = browsing;
       return;
     }
     const focus = live.focus;
-    if (focus < 0) return;
+    if (focus < 0) {
+      if (placedFor.current >= 0) {
+        placedFor.current = -1;
+        finishGlide();
+        if (containerRef.current) containerRef.current.scrollTop = 0;
+      }
+      return;
+    }
     const back = wasBrowsing.current;
     wasBrowsing.current = false;
     if (focus === placedFor.current && !back && !landAtOnce.current) return;
@@ -593,7 +623,7 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
       headFor(focus, atOnce);
     });
     return () => cancelAnimationFrame(frame);
-  }, [live.focus, browsing, windowVisible, headFor]);
+  }, [live.focus, browsing, windowVisible, headFor, finishGlide]);
 
   // The fullscreen cover re-measures every frame while it moves: the line
   // follows the anchor at once, and a glide in flight just takes the new target.
@@ -713,7 +743,7 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
               );
             }
             const { lead, backing } = voices[i];
-            const roman = romanOn ? (line.roman ?? romanize(line.text)) : null;
+            const roman = romanOn ? resolveRomanization(line.text, line.roman) : null;
             const bgText = line.bg ? bareBacking(line.bg.text) : "";
             return (
               <button
@@ -758,7 +788,7 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
                     register={register}
                   />
                 )}
-                {roman && <span className={`block mt-1 text-ink-hi/60 ${subClass}`}>{roman}</span>}
+                {roman && <span className={`block mt-1 text-ink-hi/48 ${subClass}`}>{roman}</span>}
               </button>
             );
           })}

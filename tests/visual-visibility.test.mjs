@@ -138,6 +138,15 @@ test('visible unfocused lyrics advance line and word sweep; hidden/minimized lyr
   assert.equal(p.frames.size, 0, 'paused playback still suspends word sweep');
   await p.setPosition(22); await p.frame();
   assert.equal(p.activeLine(), 'Line 7', 'paused seeking remains functional');
+
+  // Repeat-one wrap: jumping from near the end back to 0:00 resets scrollTop and resumes cleanly.
+  await p.setPlaying(true); await p.frame();
+  await p.setPosition(28); await p.frame();
+  assert.equal(p.activeLine(), 'Line 9');
+  assert.ok(p.w.document.querySelector('.scroll-host').scrollTop > 0);
+  await p.setPosition(0); await p.frame();
+  await p.setPosition(0.5); await p.frame();
+  assert.equal(p.activeLine(), 'Line 0', 'lyrics restart from line 0 after looping to 0:00');
 });
 
 test('rapid transitions preserve marquee identity/phase, no duplicate loops, and independent miniplayer visibility', async t => {

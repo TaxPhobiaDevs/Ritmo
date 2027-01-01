@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseEnhancedLrc, parseGtxRomanization, parseLrc, parseTtml, pickLrcRedRow } from "../.test-build/lyrics.mjs";
+import { parseEnhancedLrc, parseGtxRomanization, parseLrc, parseTtml, pickLrcRedRow, splitGtxRomanLines } from "../.test-build/lyrics.mjs";
 
 // Apple Music shape: syllable spans, a background-vocal wrapper with no timing
 // of its own, an inline translation, and a line that is only background vocals.
@@ -172,13 +172,31 @@ test("parseEnhancedLrc applies [offset:±ms] to both line and word timings", () 
   assert.deepEqual(line.words.map((w) => [w.text, w.start]), [["Hel", 9.5], ["lo", 10]]);
 });
 
-test("parseGtxRomanization extracts transliteration from dt=rm payload", () => {
+test("parseGtxRomanization and splitGtxRomanLines align Japanese / / /, Chinese ///, and newline chunks", () => {
   const payload = JSON.stringify([
     [
       ["Tokyo night\nStars shine", "東京の夜\n星が光る", null, null, 1],
-      [null, null, null, "Tōkyō no yoru\nHoshi ga hikaru"],
+      [null, null, null, "Tōkyō no yoru/ / / Hoshi ga hikaru"],
     ],
   ]);
-  assert.equal(parseGtxRomanization(payload), "Tōkyō no yoru\nHoshi ga hikaru");
+  const rom = parseGtxRomanization(payload);
+  assert.equal(rom, "Tōkyō no yoru/ / / Hoshi ga hikaru");
+  assert.deepEqual(splitGtxRomanLines(rom, 2), ["Tōkyō no yoru", "Hoshi ga hikaru"]);
+  assert.deepEqual(splitGtxRomanLines("Yuèliàng/// Nǐ wèn wǒ", 2), ["Yuèliàng", "Nǐ wèn wǒ"]);
+  assert.deepEqual(splitGtxRomanLines("Line one\nLine two", 2), ["Line one", "Line two"]);
   assert.equal(parseGtxRomanization("not json"), null);
+});
+
+test("parseTtml strips redundant transliterations on Latin lines while keeping non-Latin ones", () => {
+  const doc = [
+    '<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">',
+    '<head><metadata><transliteration><text for="L1">Voglio vivere di musica</text><text for="L2">Tōkyō no yoru</text></transliteration></metadata></head>',
+    '<body><div>',
+    '<p begin="1" end="3" itunes:key="L1">Voglio vivere di musica</p>',
+    '<p begin="4" end="6" itunes:key="L2">東京の夜</p>',
+    '</div></body></tt>',
+  ].join("");
+  const lines = parseTtml(doc);
+  assert.equal(lines[0].roman, undefined, "Italian line must not carry redundant romanization");
+  assert.equal(lines[1].roman, "Tōkyō no yoru", "Japanese line keeps provider romanization");
 });

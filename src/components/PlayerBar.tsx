@@ -51,6 +51,7 @@ import {
   SpVolumeOff,
 } from "./SpotifyIcons";
 import { SeekBar, VolumeControl } from "./Controls";
+import { peekArtistMeta, resolveArtistMeta } from "../stores/artistMeta";
 import { useLibrary } from "../stores/library";
 import { canSmartShuffleContext, usePlayer, shownTrack } from "../stores/player";
 import { useSmartShuffleInfo } from "../lib/smartShuffle";
@@ -385,6 +386,33 @@ export function PlayerBar({
 
   const VolIcon = muted || volume === 0 ? SpVolumeOff : SpVolumeHigh;
 
+  const openArtist = (): void => {
+    if (!track || !track.artist) return;
+    const go = (id: string): void => {
+      useUI.setState({ nowPlayingOpen: false });
+      useUI.getState().navigate({ name: "artist", param: id });
+    };
+    if (track.artistId) {
+      go(track.artistId);
+      return;
+    }
+    const cached = peekArtistMeta(track.artist);
+    if (cached?.id) {
+      go(cached.id);
+      return;
+    }
+    const primary = track.artist.split(/\s*(?:,|&|\bfeat\.?|\bft\.?|×|x)\s*/i)[0]?.trim() || track.artist;
+    void resolveArtistMeta(primary).then((meta) => {
+      if (meta?.id) {
+        go(meta.id);
+      } else {
+        useUI.setState({ nowPlayingOpen: false });
+        useUI.getState().setSearchQuery(primary);
+        useUI.getState().navigate({ name: "search" });
+      }
+    });
+  };
+
   const Wrapper = embedded ? "div" : "footer";
 
   return (
@@ -435,19 +463,24 @@ export function PlayerBar({
               </div>
             )}
           </button>
-          <div className="ml-2.5 min-w-0">
-            <button onClick={toggleNowPlaying} className="block w-full text-left animate-meta-in" key={track ? `meta-${track.id}` : "meta-none"}>
+          <div className="ml-2.5 min-w-0 animate-meta-in" key={track ? `meta-${track.id}` : "meta-none"}>
+            <button type="button" onClick={toggleNowPlaying} className="block w-full text-left">
               <span className="block min-w-0 px-1.5 -mx-1.5 text-[14px] leading-[19px] text-ink-hi hover:underline">
                 <FitText mode="auto" autoActive={playing} text={track ? shortTitle(track.title) : "Nothing playing"} full={track?.title} />
               </span>
-              <span className="flex items-center gap-1 min-w-0 px-1.5 -mx-1.5 text-[12px] leading-[17px] text-ink-dim hover:underline">
-                {track?.smartShuffle && (
-                  <span title="Suggested by Smart Shuffle" className="inline-flex shrink-0 text-primary">
-                    <SpSparkle className="w-3 h-3" />
-                  </span>
-                )}
-                <FitText mode="auto" autoActive={playing} text={track ? track.artist : "Search for something to play"} />
-              </span>
+            </button>
+            <button
+              type="button"
+              onClick={track ? openArtist : toggleNowPlaying}
+              title={track ? `Go to ${track.artist}` : undefined}
+              className="flex w-full items-center gap-1 min-w-0 text-left px-1.5 -mx-1.5 text-[12px] leading-[17px] text-ink-dim hover:text-ink-hi hover:underline"
+            >
+              {track?.smartShuffle && (
+                <span title="Suggested by Smart Shuffle" className="inline-flex shrink-0 text-primary">
+                  <SpSparkle className="w-3 h-3" />
+                </span>
+              )}
+              <FitText mode="auto" autoActive={playing} text={track ? track.artist : "Search for something to play"} />
             </button>
           </div>
           {track && (

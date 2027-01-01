@@ -332,3 +332,26 @@ test("buildPlaylistProfile captures topArtists names even when tracks lack artis
   assert.equal(profile.topArtists[0].name, "Daft Punk");
   assert.equal(profile.topArtists[0].count, 2);
 });
+
+test("selectRepresentativeSeeds caps positiveSeedIds to at most 1 seed so outlier tracks cannot hijack consensus", () => {
+  const pool = [
+    mkTrack("c1", "ChillA"),
+    mkTrack("c2", "ChillA"),
+    mkTrack("c3", "ChillB"),
+    mkTrack("c4", "ChillB"),
+    mkTrack("c5", "ChillC"),
+    mkTrack("r1", "RapOutlier1"),
+    mkTrack("r2", "RapOutlier2"),
+  ];
+  const profile = buildPlaylistProfile(pool.slice(0, 5));
+  const seeds = selectRepresentativeSeeds(pool, {
+    profile,
+    usedSeedIds: new Set(),
+    seedTokens: new Map(),
+    positiveSeedIds: new Set(["r1", "r2"]),
+    count: 3,
+    rng: zeroRng,
+  });
+  const rapCount = seeds.filter((s) => s.id === "r1" || s.id === "r2").length;
+  assert.equal(rapCount, 1, "at most 1 positive seed per batch preserves playlist consensus");
+});

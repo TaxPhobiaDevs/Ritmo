@@ -1256,7 +1256,11 @@ function onTrackEnded(): void {
   if (sleepStopsHere()) return;
   if (state.repeat === "one" || (state.repeat === "all" && state.queue.length === 1)) {
     const a = el();
-    a.currentTime = 0;
+    const trim = silenceEdges(current.id);
+    const restartAt = trim && trim.head > 0.05 ? trim.head : 0;
+    a.currentTime = restartAt;
+    const effectiveDur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : state.duration;
+    usePlayer.getState()._setTime(restartAt, effectiveDur);
     void a.play().catch(() => undefined);
     return;
   }

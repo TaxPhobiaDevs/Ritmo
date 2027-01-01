@@ -36,11 +36,10 @@ import { requireBridge } from "./bridge";
 import { shortTitle } from "./format";
 import { artistKey, recordingKey } from "./radio-filter";
 import { getArtistBundle, peekBundle } from "./recs/candidates";
-import { DAY_MS, backToBack, fadedCount, heavyRotation, latelyByArtist } from "./recs/taste";
+import { DAY_MS, artistKeyOf, backToBack, fadedCount, heavyRotation, latelyByArtist, pairKey } from "./recs/taste";
 import {
   SMART_SHUFFLE_FIRST_OFFSET,
   SMART_SHUFFLE_INTERVAL,
-  standardShuffle,
   stripSmartFlag,
   trackArtistGroup,
   type SmartSlotAffinityFn,
@@ -309,52 +308,75 @@ async function fetchArtistGraphContext(
 }
 
 /**
- * Pick external taste seeds (outside the current playlist's artist roster) from
- * the listener's own heavy rotation, Liked Songs, and other playlists — used in
- * Balanced (1 seed) and Discovery (2 seeds) so Smart Shuffle reflects the user's
- * broader taste instead of staying locked inside the playlist.
+ * Pick at most 1 external taste seed (outside the current playlist's artist roster)
+ * for Discovery mode — strictly requiring affinity with the active playlist (either
+ * in the playlist's related-artist graph or listened to back-to-back with a playlist
+ * artist), prioritizing recent heavy rotation and excluding skipped/hidden/dismissed
+ * artists. Returns null when no external track fits the playlist's mood so genres
+ * never bleed across unrelated playlists.
  */
-function pickExternalTasteSeeds(
+function pickAffineExternalSeed(
   playingFrom: string | null,
   playlistArtistKeys: ReadonlySet<string>,
   excludeIds: ReadonlySet<string>,
-  count: number,
+  signals: PersonalSignals,
+  backToBackPairs: ReadonlyMap<string, number>,
   now: number
-): Track[] {
-  if (count <= 0) return [];
-  const pool: Track[] = [];
+): Track | null {
+  const candidates: Array<{ track: Track; affinity: number }> = [];
   const seen = new Set<string>();
-  const add = (t: Track | undefined): void => {
+
+  const scoreTrack = (t: Track | undefined, tierBonus: number): void => {
     if (!t || !isRadioSeed(t.id) || t.episode || excludeIds.has(t.id) || seen.has(t.id) || usedSeedIds.has(t.id)) return;
+    if (signals.hiddenTrackIds.has(t.id)) return;
     const ak = artistKey(t.artist);
-    if (ak && playlistArtistKeys.has(ak)) return;
+    if (!ak || playlistArtistKeys.has(ak)) return;
+
+    // Exclude artists the listener skips, hid, or dismissed.
+    const rawLower = t.artist.trim().toLowerCase();
+    const skips = signals.artistSkipCounts.get(rawLower) ?? signals.artistSkipCounts.get(ak) ?? 0;
+    if (skips >= 2) return;
+    const hiddenW = signals.hiddenArtistWeights.get(rawLower) ?? signals.hiddenArtistWeights.get(ak) ?? 0;
+    if (hiddenW > 0) return;
+    const dismissed =
+      (signals.sessionDismissedArtists.get(ak) ?? 0) + (signals.persistentDismissedArtists?.get(ak) ?? 0);
+    if (dismissed > 0) return;
+
+    // Require a genuine bridge to the current playlist (related-artist graph OR back-to-back listen pair).
+    const relVotes = signals.relatedArtistVotes.get(ak) ?? 0;
+    let b2bWeight = 0;
+    const tKey = artistKeyOf(t.artist);
+    if (tKey && backToBackPairs.size > 0) {
+      for (const pk of playlistArtistKeys) {
+        const w = backToBackPairs.get(pairKey(tKey, pk)) ?? 0;
+        if (w > b2bWeight) b2bWeight = w;
+      }
+    }
+    if (relVotes <= 0 && b2bWeight <= 0) return;
+
     seen.add(t.id);
-    pool.push(t);
+    candidates.push({
+      track: t,
+      affinity: tierBonus + relVotes * 2.0 + Math.min(3, b2bWeight) * 1.2 + Math.random() * 0.4,
+    });
   };
 
-  // 1. Recent heavy rotation from listening journal (strongest personal taste signal).
-  for (const r of heavyRotation(useJournal.getState().entries, now, { max: 20 })) add(r.track);
-  // 2. Liked Songs (if not currently playing Liked Songs) and other playlists.
+  // Tier 1: Recent heavy rotation (strongest personal taste signal).
+  for (const r of heavyRotation(useJournal.getState().entries, now, { max: 20 })) scoreTrack(r.track, 3.0);
+  // Tier 2: Liked Songs (if not currently playing Liked Songs).
   const lib = useLibrary.getState();
   if (playingFrom !== "__liked__") {
-    for (const t of lib.liked.slice(0, 60)) add(t);
+    for (const t of lib.liked.slice(0, 80)) scoreTrack(t, 1.5);
   }
+  // Tier 3: Other playlists.
   for (const pl of lib.playlists) {
     if (pl.id === playingFrom) continue;
-    for (const t of pl.tracks.slice(0, 20)) add(t);
+    for (const t of pl.tracks.slice(0, 25)) scoreTrack(t, 0.8);
   }
 
-  if (!pool.length) return [];
-  const chosen: Track[] = [];
-  const chosenArtists = new Set<string>();
-  for (const t of standardShuffle(pool)) {
-    if (chosen.length >= count) break;
-    const ak = artistKey(t.artist);
-    if (ak && chosenArtists.has(ak)) continue;
-    chosen.push(t);
-    if (ak) chosenArtists.add(ak);
-  }
-  return chosen;
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.affinity - a.affinity);
+  return candidates[0].track;
 }
 
 /** Build DJ-aware transition scorer from backToBack journal pairs + cached audio analysis. */
@@ -417,29 +439,26 @@ async function fetchSmartBatch(gen: number): Promise<Track[]> {
   const vibe = useSettings.getState().smartShuffleVibe;
   const playlistArtistKeys = new Set(profile.artistCounts.keys());
 
-  // Vibe-dependent external taste seeds: Discovery pulls 2 external taste seeds, Balanced pulls 1,
-  // Familiar stays 100% anchored to playlist seeds.
-  const externalQuota = vibe === "discovery" ? 2 : vibe === "balanced" ? 1 : 0;
-  const externalSeeds = pickExternalTasteSeeds(p.playingFrom, playlistArtistKeys, excludeIds, externalQuota, now);
-  const playlistSeedCount = Math.max(1, SEEDS_PER_BATCH - externalSeeds.length);
-
+  // Keep full playlist multi-seed consensus: Balanced & Familiar use all 4 playlist seeds;
+  // Discovery anchors 3 playlist seeds and adds at most 1 playlist-affine external taste seed
+  // (falling back to a 4th playlist seed if none of the user's external tracks fit the mood).
+  const initialPlaylistCount = vibe === "discovery" ? Math.max(1, SEEDS_PER_BATCH - 1) : SEEDS_PER_BATCH;
   const playlistSeeds = selectRepresentativeSeeds(seedPool, {
     profile,
     usedSeedIds,
     seedTokens,
     positiveSeedIds: positiveIds,
     sessionWindowIds,
-    count: playlistSeedCount,
+    count: initialPlaylistCount,
   });
-  const seeds = [...playlistSeeds, ...externalSeeds];
-  if (!seeds.length) return [];
+  if (!playlistSeeds.length) return [];
 
-  for (const s of seeds) usedSeedIds.add(s.id);
+  for (const s of playlistSeeds) usedSeedIds.add(s.id);
 
-  // Run multi-seed radio queries + cached/live artist-graph enrichment in parallel.
+  // Run playlist radio queries + artist-graph enrichment in parallel.
   const [radioResults, artistGraph] = await Promise.all([
     Promise.all(
-      seeds.map(async (s) => {
+      playlistSeeds.map(async (s) => {
         const token = seedTokens.get(s.id) ?? null;
         const res = await radio(s.id, token);
         return { seed: s, res };
@@ -448,6 +467,33 @@ async function fetchSmartBatch(gen: number): Promise<Track[]> {
     fetchArtistGraphContext(profile.topArtists, playlistArtistKeys, vibe, gen),
   ]);
   if (gen !== generation) return [];
+
+  const signals = collectPersonalSignals(p.playingFrom, artistGraph.relatedVotes, memory, now);
+
+  // In Discovery mode, add at most 1 external taste seed ONLY when it bridges to the
+  // playlist's related-artist graph or back-to-back listening history; otherwise fill
+  // the 4th slot with another playlist seed so consensus stays strong.
+  if (vibe === "discovery" && playlistSeeds.length < SEEDS_PER_BATCH) {
+    const b2b = backToBack(useJournal.getState().entries);
+    const extraSeed =
+      pickAffineExternalSeed(p.playingFrom, playlistArtistKeys, excludeIds, signals, b2b, now) ??
+      selectRepresentativeSeeds(seedPool, {
+        profile,
+        usedSeedIds,
+        seedTokens,
+        positiveSeedIds: positiveIds,
+        sessionWindowIds,
+        count: 1,
+      })[0] ??
+      null;
+    if (extraSeed) {
+      usedSeedIds.add(extraSeed.id);
+      const token = seedTokens.get(extraSeed.id) ?? null;
+      const res = await radio(extraSeed.id, token);
+      if (gen !== generation) return [];
+      radioResults.push({ seed: extraSeed, res });
+    }
+  }
 
   const radioBatches: RadioSourceBatch[] = [];
   for (const { seed, res } of radioResults) {
@@ -462,7 +508,6 @@ async function fetchSmartBatch(gen: number): Promise<Track[]> {
 
   if (!radioBatches.length && !artistGraph.bridgeTracks.length) return [];
 
-  const signals = collectPersonalSignals(p.playingFrom, artistGraph.relatedVotes, memory, now);
   return rankSmartCandidates(radioBatches, artistGraph.bridgeTracks, {
     profile,
     excludeIds,
@@ -616,7 +661,10 @@ export function initSmartShuffle(): void {
         if (ak) dismissedArtistCounts.set(ak, (dismissedArtistCounts.get(ak) ?? 0) + 1);
         if (prev.playingFrom) useSmartShuffleMemory.getState().recordDismissed(prev.playingFrom, prevTrack);
         usePlayer.getState().dropUpcomingSmartByArtist(trackArtistGroup(prevTrack));
-      } else if (prev.position >= 30 || (prev.duration > 0 && prev.position >= prev.duration - 5)) {
+      } else if (
+        prev.duration > 35 &&
+        (prev.position >= prev.duration * 0.75 || prev.position >= prev.duration - 5)
+      ) {
         const clean = stripSmartFlag(prevTrack);
         if (!positiveSeedTracks.some((t) => t.id === clean.id)) {
           positiveSeedTracks.unshift(clean);

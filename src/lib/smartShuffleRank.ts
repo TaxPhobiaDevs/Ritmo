@@ -189,10 +189,12 @@ export function selectRepresentativeSeeds(
 
   const weighted = eligible.map((t) => {
     const ak = artistKey(t.artist);
-    const freq = ak ? opts.profile.artistCounts.get(ak) ?? 1 : 1;
+    const freq = ak ? opts.profile.artistCounts.get(ak) ?? 0 : 0;
     const posBoost = opts.positiveSeedIds?.has(t.id) ? 5 : 0;
     const inWindow = opts.sessionWindowIds?.has(t.id) ?? false;
-    return { track: t, ak, inWindow, posBoost, weight: Math.min(freq, 6) + posBoost + rng() * 1.5 };
+    // Keep core centrality weight independent of posBoost so a second positive outlier
+    // cannot slip into the playlist core slots right after Step 1's 1-seed cap.
+    return { track: t, ak, inWindow, posBoost, weight: Math.min(freq, 6) + rng() * 1.5 };
   });
 
   const chosen: Track[] = [];
@@ -210,10 +212,11 @@ export function selectRepresentativeSeeds(
     }
   };
 
-  // 1. Always prioritize tracks the listener explicitly saved/liked in this session ("+").
+  // 1. Prioritize at most 1 track the listener explicitly saved/completed in this session ("+")
+  //    so one outlier song can never hijack the whole playlist's multi-seed consensus.
   const positiveItems = weighted.filter((w) => w.posBoost > 0);
   if (positiveItems.length) {
-    take(positiveItems, Math.min(2, opts.count), true);
+    take(positiveItems, Math.min(1, opts.count), true);
   }
 
   // 2. Session Vibe Window on large collections: anchor up to half the seeds near now-playing.

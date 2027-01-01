@@ -884,14 +884,19 @@ export function parseTtml(ttml: string): SyncedLyricLine[] {
         gap += " "; // a <br/> or other tag between words still separates them
       }
     }
-    const romanText = (key ? romans.get(key) : undefined) ?? (plainText(roman) || undefined);
-    const extras = romanText ? { roman: romanText } : {};
+    const rawRoman = (key ? romans.get(key) : undefined) ?? (plainText(roman) || undefined);
 
     if (main.length === 0 && backing.length === 0) {
       // Line-synced TTML: bare text, no timed spans.
       const text = decodeEntities(all).trim();
       if (!text) continue;
-      lines.push({ time: begin, text, end: end != null && end > begin ? end : undefined, ...extras });
+      const romanText = keepUsefulRoman(text, rawRoman);
+      lines.push({
+        time: begin,
+        text,
+        end: end != null && end > begin ? end : undefined,
+        ...(romanText ? { roman: romanText } : {}),
+      });
       continue;
     }
 
@@ -900,6 +905,9 @@ export function parseTtml(ttml: string): SyncedLyricLine[] {
     // A line that is only background vocals is shown as the line itself.
     if (!words.length) [words, bgWords] = [bgWords, []];
     if (words.length === 0) continue;
+    const lineText = words.map((w) => w.text).join(" ");
+    const romanText = keepUsefulRoman(lineText, rawRoman);
+    const extras = romanText ? { roman: romanText } : {};
     const firstStart = Math.min(words[0].start, bgWords[0]?.start ?? Infinity);
     const lastEnd = Math.max(words[words.length - 1].end, bgWords.at(-1)?.end ?? 0);
     lines.push({
@@ -2522,10 +2530,35 @@ export interface FetchedLyrics {
   plainRoman?: string | null;
 }
 
-/* --------------------- On-demand Kanji / Hanzi romanizer --------------------- */
+/* --------------------- On-demand non-Latin romanizer --------------------- */
 
 const HAN_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
 const KANA_CHAR_RE = /[\u3040-\u30FF]/;
+const HANGUL_CHAR_RE = /[\uAC00-\uD7A3\u3130-\u318F]/;
+const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
+const THAI_CHAR_RE = /[\u0E00-\u0E7F]/;
+const GREEK_CHAR_RE = /[\u0370-\u03FF]/;
+const HEBREW_CHAR_RE = /[\u0590-\u05FF]/;
+const ANY_NON_LATIN_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7A3\u3130-\u318F\u3040-\u30FF\u0400-\u04FF\u0900-\u0D7F\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0E00-\u0E7F]/;
+/** Scripts that need a contextual/dictionary romanizer (client handles Hangul/Kana/Cyrillic/Indic offline). */
+const DICT_ROMAN_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0E00-\u0E7F]/;
+
+function normRomanDiff(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0370-\uFFFF]+/g, "");
+}
+
+/** Drop redundant provider romanizations on Latin lines or lines identical to their reading. */
+function keepUsefulRoman(original: string, roman: string | undefined): string | undefined {
+  if (!roman || !ANY_NON_LATIN_RE.test(original)) return undefined;
+  const trimmed = roman.trim();
+  if (!trimmed) return undefined;
+  if (normRomanDiff(original) === normRomanDiff(trimmed)) return undefined;
+  return trimmed;
+}
 
 /**
  * Parse the transliteration string returned by Google's lightweight `dt=rm`
@@ -2549,93 +2582,147 @@ export function parseGtxRomanization(rawJson: string): string | null {
   }
 }
 
+type GtxLang = "ja" | "zh-CN" | "ar" | "th" | "el" | "he";
+
+function detectDictRomanLang(sample: string): GtxLang | null {
+  if (HAN_CHAR_RE.test(sample)) return KANA_CHAR_RE.test(sample) ? "ja" : "zh-CN";
+  if (ARABIC_CHAR_RE.test(sample)) return "ar";
+  if (THAI_CHAR_RE.test(sample)) return "th";
+  if (GREEK_CHAR_RE.test(sample)) return "el";
+  if (HEBREW_CHAR_RE.test(sample)) return "he";
+  return null;
+}
+
+const GTX_DELIM = " /// ";
+const GTX_SPLIT_RE = /\s*\/\s*\/\s*\/\s*/;
+
+/** Split a joined GTX romanization back into per-line readings (handles `///` spaced as `/ / /` in `ja` and `\n`). */
+export function splitGtxRomanLines(rom: string, expectedCount: number): string[] | null {
+  if (expectedCount <= 0) return [];
+  if (expectedCount === 1) return [rom.trim()];
+  const bySlash = rom.split(GTX_SPLIT_RE);
+  if (bySlash.length === expectedCount) return bySlash.map((s) => s.trim());
+  const byLine = rom.split(/\r?\n/);
+  if (byLine.length === expectedCount) return byLine.map((s) => s.trim());
+  return null;
+}
+
+async function requestGtxChunk(chunk: readonly string[], lang: GtxLang): Promise<string[] | null> {
+  // Replace any literal triple-slash inside a lyric so it can't confuse our delimiter split.
+  const q = chunk.map((l) => l.replace(/\/{3,}/g, "/")).join(GTX_DELIM);
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${lang}&tl=en&dt=rm&q=${encodeURIComponent(q)}`;
+  const body = await getText(url, 4000, { "User-Agent": UA });
+  if (!body) return null;
+  const rom = parseGtxRomanization(body);
+  if (!rom) return null;
+  const split = splitGtxRomanLines(rom, chunk.length);
+  if (split) return split;
+  // If GTX merged a boundary inside a large chunk, bisect once so the song still romanizes cleanly.
+  if (chunk.length >= 4) {
+    const mid = Math.ceil(chunk.length / 2);
+    const [left, right] = await Promise.all([
+      requestGtxChunk(chunk.slice(0, mid), lang),
+      requestGtxChunk(chunk.slice(mid), lang),
+    ]);
+    if (left && right) return [...left, ...right];
+  }
+  return null;
+}
+
 /**
- * Batch-romanizes an array of Japanese (Kanji) or Chinese (Hanzi) lyric lines
- * via a single lightweight request (chunked only for very long songs). Never
- * throws; returns null on network error/offline so lyrics display never stalls.
+ * Batch-romanizes an array of dictionary-dependent non-Latin lyric lines
+ * (Japanese Kanji, Chinese Hanzi, Arabic, Thai, Greek, Hebrew) using a
+ * delimiter preserved by Google's `dt=rm` endpoint. Never throws.
  */
-async function fetchHanRomanizationLines(lines: readonly string[], lang: "ja" | "zh-CN"): Promise<string[] | null> {
+async function fetchHanRomanizationLines(lines: readonly string[], lang: GtxLang): Promise<string[] | null> {
   if (!lines.length) return null;
-  const MAX_CHUNK_CHARS = 1400;
+  const MAX_CHUNK_CHARS = 1200;
   const chunks: string[][] = [];
   let cur: string[] = [];
   let len = 0;
   for (const line of lines) {
-    if (cur.length > 0 && len + line.length + 1 > MAX_CHUNK_CHARS) {
+    if (cur.length > 0 && len + line.length + GTX_DELIM.length > MAX_CHUNK_CHARS) {
       chunks.push(cur);
       cur = [];
       len = 0;
     }
     cur.push(line);
-    len += line.length + 1;
+    len += line.length + GTX_DELIM.length;
   }
   if (cur.length) chunks.push(cur);
 
   const out: string[] = [];
   for (const chunk of chunks) {
-    const q = chunk.join("\n");
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${lang}&tl=en&dt=rm&q=${encodeURIComponent(q)}`;
-    const body = await getText(url, 4000, { "User-Agent": UA });
-    if (!body) return null;
-    const rom = parseGtxRomanization(body);
-    if (!rom) return null;
-    const split = rom.split(/\r?\n/);
-    if (split.length !== chunk.length) return null;
-    out.push(...split.map((s) => s.trim()));
+    const part = await requestGtxChunk(chunk, lang);
+    if (!part) return null;
+    out.push(...part);
   }
   return out;
 }
 
+function lineNeedsDictRoman(text: string): boolean {
+  if (!DICT_ROMAN_RE.test(text)) return false;
+  // Korean lines with an occasional Hanja char are handled offline by the client Hangul romanizer.
+  if (HANGUL_CHAR_RE.test(text) && !ARABIC_CHAR_RE.test(text) && !THAI_CHAR_RE.test(text) && !GREEK_CHAR_RE.test(text) && !HEBREW_CHAR_RE.test(text)) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * Enriches fetched lyrics containing Japanese Kanji or Chinese Hanzi with
- * contextual Latin-letter readings (`line.roman` / `plainRoman`) when the
- * provider didn't already include them. Zero network calls for all other songs.
+ * Enriches fetched lyrics containing Japanese Kanji, Chinese Hanzi, Arabic,
+ * Thai, Greek or Hebrew with contextual Latin-letter readings (`line.roman` /
+ * `plainRoman`) when the provider didn't already include them. Zero network
+ * calls for Latin, Korean, Cyrillic, pure-Kana, or Indic songs.
  */
 export async function enrichHanRomanization(lyrics: FetchedLyrics): Promise<FetchedLyrics> {
   try {
     if (lyrics.synced?.length) {
       const targetIdx: number[] = [];
       const targetTexts: string[] = [];
-      let hasKana = false;
+      const allText = lyrics.synced.map((l) => l.text).join("\n");
+      const lang = detectDictRomanLang(allText);
+      if (!lang) return lyrics;
       for (let i = 0; i < lyrics.synced.length; i++) {
         const l = lyrics.synced[i];
-        if (KANA_CHAR_RE.test(l.text)) hasKana = true;
-        if (!l.gap && !l.roman && HAN_CHAR_RE.test(l.text)) {
+        if (!l.gap && !l.roman && lineNeedsDictRoman(l.text)) {
           targetIdx.push(i);
           targetTexts.push(l.text.trim());
         }
       }
       if (!targetIdx.length) return lyrics;
-      const roms = await fetchHanRomanizationLines(targetTexts, hasKana ? "ja" : "zh-CN");
+      const roms = await fetchHanRomanizationLines(targetTexts, lang);
       if (!roms || roms.length !== targetIdx.length) return lyrics;
       const next = [...lyrics.synced];
       for (let k = 0; k < targetIdx.length; k++) {
-        const r = roms[k];
-        if (r && r !== targetTexts[k]) {
-          next[targetIdx[k]] = { ...next[targetIdx[k]], roman: r };
+        const useful = keepUsefulRoman(targetTexts[k], roms[k]);
+        if (useful) {
+          next[targetIdx[k]] = { ...next[targetIdx[k]], roman: useful };
         }
       }
       return { ...lyrics, synced: next };
     }
 
-    if (lyrics.plain && HAN_CHAR_RE.test(lyrics.plain)) {
+    if (lyrics.plain && DICT_ROMAN_RE.test(lyrics.plain)) {
+      const lang = detectDictRomanLang(lyrics.plain);
+      if (!lang) return lyrics;
       const rawLines = lyrics.plain.split(/\r?\n/);
-      const hasKana = KANA_CHAR_RE.test(lyrics.plain);
       const targetIdx: number[] = [];
       const targetTexts: string[] = [];
       for (let i = 0; i < rawLines.length; i++) {
         const t = rawLines[i].trim();
-        if (t && !/^\[[^\]]*]$/.test(t) && HAN_CHAR_RE.test(t)) {
+        if (t && !/^\[[^\]]*]$/.test(t) && lineNeedsDictRoman(t)) {
           targetIdx.push(i);
           targetTexts.push(t);
         }
       }
       if (!targetIdx.length) return lyrics;
-      const roms = await fetchHanRomanizationLines(targetTexts, hasKana ? "ja" : "zh-CN");
+      const roms = await fetchHanRomanizationLines(targetTexts, lang);
       if (!roms || roms.length !== targetIdx.length) return lyrics;
       const aligned = rawLines.map(() => "");
       for (let k = 0; k < targetIdx.length; k++) {
-        if (roms[k] && roms[k] !== targetTexts[k]) aligned[targetIdx[k]] = roms[k];
+        const useful = keepUsefulRoman(targetTexts[k], roms[k]);
+        if (useful) aligned[targetIdx[k]] = useful;
       }
       return { ...lyrics, plainRoman: aligned.join("\n") };
     }

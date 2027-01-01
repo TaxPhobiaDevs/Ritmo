@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { romanize } from "../.test-build/romanize.mjs";
+import { needsRomanization, resolveRomanization, romanize } from "../.test-build/romanize.mjs";
 
 test("Korean, Russian and kana lines read in Latin letters", () => {
   assert.equal(romanize("사랑해"), "saranghae");
@@ -37,4 +37,14 @@ test("Korean phonological assimilation and standalone Jamo read naturally", () =
   assert.equal(romanize("같이"), "gachi");
   assert.equal(romanize("좋아"), "joa");
   assert.equal(romanize("ㅋㅋㅋ"), "kkk");
+});
+
+test("resolveRomanization skips Latin lines even if a provider attaches redundant transliteration", () => {
+  assert.equal(needsRomanization("Voglio vivere di musica"), false);
+  assert.equal(needsRomanization("C'è qualcosa nell'aria, così"), false);
+  assert.equal(resolveRomanization("Voglio vivere di musica", "Voglio vivere di musica"), null);
+  assert.equal(resolveRomanization("Voglio vivere di musica", "vo-glio vi-ve-re"), null);
+  assert.equal(resolveRomanization("東京の夜", "Tōkyō no yoru"), "Tōkyō no yoru");
+  assert.equal(resolveRomanization("사랑해"), "saranghae");
+  assert.equal(resolveRomanization("حبيبي يا نور العين", "habibi ya nur aleayn"), "habibi ya nur aleayn");
 });

@@ -276,6 +276,20 @@ const HAS_HANGUL = /[가-힣ㄱ-ㅣ]/;
 const HAS_CYRILLIC = /[Ѐ-ӿ]/;
 const HAS_KANA = /[ぁ-ヿ]/;
 const HAS_INDIC = /[ऀ-ൿ]/;
+const HAS_NON_LATIN_SCRIPT = /[㐀-䶿一-鿿豈-﫿가-힣ㄱ-ㅣぁ-ヿЀ-ӿऀ-ൿ\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0E00-\u0E7F]/;
+
+/** True only when the line actually contains characters from a non-Latin script. */
+export function needsRomanization(line: string): boolean {
+  return HAS_NON_LATIN_SCRIPT.test(line);
+}
+
+function normalizeForDiff(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0370-\uFFFF]+/g, "");
+}
 
 /** The line in Latin letters, or null when it already is, or can't be read without a dictionary. */
 export function romanize(line: string): string | null {
@@ -290,5 +304,23 @@ export function romanize(line: string): string | null {
   if (HAS_KANA.test(out)) [out, changed] = [kana(out), true];
   if (HAS_CYRILLIC.test(out)) [out, changed] = [cyrillic(out), true];
   if (HAS_INDIC.test(out)) [out, changed] = [indic(out), true];
-  return changed ? out.replace(/\s+/g, " ").trim() : null;
+  if (!changed) return null;
+  const cleaned = out.replace(/\s+/g, " ").trim();
+  if (!cleaned || normalizeForDiff(cleaned) === normalizeForDiff(line)) return null;
+  return cleaned;
+}
+
+/**
+ * Resolve the romanized subtitle to render under a lyric line.
+ * Never returns a reading for lines that are already in Latin script (e.g. Italian,
+ * English, Spanish) or when the provider's reading merely repeats the original line.
+ */
+export function resolveRomanization(original: string, providerRoman?: string | null): string | null {
+  if (!original || !needsRomanization(original)) return null;
+  const candidate = (providerRoman?.trim() || romanize(original))?.trim() ?? "";
+  if (!candidate) return null;
+  const normOrig = normalizeForDiff(original);
+  const normCand = normalizeForDiff(candidate);
+  if (!normCand || normOrig === normCand) return null;
+  return candidate;
 }

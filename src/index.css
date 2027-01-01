@@ -134,6 +134,7 @@ body {
   position: relative;
   padding: 6px;
   max-height: inherit;
+  overflow-x: hidden;
   overflow-y: auto;
   border-radius: inherit;
   overscroll-behavior: contain;
