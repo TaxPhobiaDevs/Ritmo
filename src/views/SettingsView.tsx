@@ -77,7 +77,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { DOWNLOAD_QUALITY_LABEL, LOUDNESS_LABEL, SHUFFLE_STYLE_LABEL, STREAM_QUALITY_LABEL, useSettings } from "../stores/settings";
+import { DOWNLOAD_QUALITY_LABEL, LOUDNESS_LABEL, SHUFFLE_STYLE_LABEL, SMART_SHUFFLE_VIBE_LABEL, STREAM_QUALITY_LABEL, useSettings } from "../stores/settings";
 import { usePanelLayout } from "../stores/panelLayout";
 import { capabilities, isAndroid, isMobile, isWindows } from "../lib/platform";
 import {
@@ -1055,6 +1055,28 @@ function PlaybackPane() {
           note="Add a third shuffle state that weaves matching recommendations into your playlists"
           toggle={{ checked: s.smartShuffleEnabled, onChange: s.setSmartShuffleEnabled }}
         />
+        <Row
+          icon={Sparkles}
+          title="Smart Shuffle mix"
+          note={
+            s.smartShuffleVibe === "familiar"
+              ? "Closer to artists in your playlist and your library"
+              : s.smartShuffleVibe === "discovery"
+                ? "Prioritizes new artists and deeper discoveries"
+                : "Balances familiar playlist vibes with fresh discoveries"
+          }
+          disabled={!s.smartShuffleEnabled}
+        >
+          <Choice
+            label="Smart Shuffle mix"
+            value={s.smartShuffleVibe}
+            options={["balanced", "familiar", "discovery"] as const}
+            labels={SMART_SHUFFLE_VIBE_LABEL}
+            onChange={(v) => {
+              if (s.smartShuffleEnabled) s.setSmartShuffleVibe(v);
+            }}
+          />
+        </Row>
       </Group>
       <Group title="Suggestions">
         <Row

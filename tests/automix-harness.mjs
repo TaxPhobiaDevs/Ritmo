@@ -234,6 +234,7 @@ async function bundleEngine() {
         export * from "./src/lib/audio";
         export { initAutoplay, dontPlay } from "./src/lib/autoplay";
         export { initSmartShuffle, saveSmartTrack, dismissSmartTrack, resetSmartShuffleSession, useSmartShuffleInfo } from "./src/lib/smartShuffle";
+        export { useSmartShuffleMemory } from "./src/stores/smartShuffleMemory";
         export { usePlayer, autoplayTail, canSmartShuffleContext, nextPass, upNext, shownTrack, playingFromRow } from "./src/stores/player";
         export { useSettings } from "./src/stores/settings";
         export { useLibrary } from "./src/stores/library";

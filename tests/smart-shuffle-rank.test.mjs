@@ -4,7 +4,9 @@ import {
   buildPlaylistProfile,
   rankSmartCandidates,
   selectRepresentativeSeeds,
+  transitionSlotAffinity,
 } from "../.test-build/smart-shuffle-rank.mjs";
+import { spliceSmartRecommendations } from "../.test-build/shuffle.mjs";
 
 function mkTrack(id, artist, title = `Song ${id}`, extra = {}) {
   return {
@@ -205,4 +207,128 @@ test("selectRepresentativeSeeds picks core playlist artists and distinct breadth
   assert.equal(artists.size, 4, "all 4 seeds come from distinct artists");
   assert.ok(artists.has("MainArtist"), "core artist included");
   assert.ok(artists.has("SecondCore"), "second core artist included");
+});
+
+test("14-day recentShownIds cooldown pushes already-suggested tracks below fresh tracks, with fallback on tiny pools", () => {
+  const playlist = [mkTrack("p1", "A"), mkTrack("p2", "B")];
+  const profile = buildPlaylistProfile(playlist);
+
+  const stale = mkTrack("stale", "Band1");
+  const fresh = mkTrack("fresh", "Band2");
+
+  const ranked = rankSmartCandidates(
+    [
+      { seedId: "p1", seedArtistKey: "a", tracks: [stale, fresh] },
+      { seedId: "p2", seedArtistKey: "b", tracks: [stale] },
+    ],
+    [],
+    {
+      profile,
+      excludeIds: new Set(["p1", "p2"]),
+      excludeKeys: new Set(),
+      signals: emptySignals({ recentShownIds: new Set(["stale"]) }),
+      limit: 2,
+      rng: zeroRng,
+    }
+  );
+
+  // Even though `stale` had 2 seed hits, 14-day cooldown puts `fresh` first, while `stale` still survives as fallback.
+  assert.deepEqual(
+    ranked.map((t) => t.id),
+    ["fresh", "stale"]
+  );
+});
+
+test("Smart Shuffle vibe presets shift familiar vs discovery balance as configured", () => {
+  const playlist = [mkTrack("p1", "CoreA"), mkTrack("p2", "CoreB"), mkTrack("p3", "CoreC")];
+  const profile = buildPlaylistProfile(playlist);
+
+  const familiar = [mkTrack("fa", "CoreA"), mkTrack("fb", "CoreB"), mkTrack("fc", "CoreC")];
+  const discovery = [mkTrack("d1", "New1"), mkTrack("d2", "New2"), mkTrack("d3", "New3"), mkTrack("d4", "New4")];
+  const batches = [{ seedId: "p1", seedArtistKey: "corea", tracks: [...familiar, ...discovery] }];
+
+  const discOut = rankSmartCandidates(batches, [], {
+    profile,
+    excludeIds: new Set(["p1", "p2", "p3"]),
+    excludeKeys: new Set(),
+    signals: emptySignals(),
+    vibe: "discovery",
+    limit: 4,
+    rng: zeroRng,
+  });
+  const famOut = rankSmartCandidates(batches, [], {
+    profile,
+    excludeIds: new Set(["p1", "p2", "p3"]),
+    excludeKeys: new Set(),
+    signals: emptySignals(),
+    vibe: "familiar",
+    limit: 4,
+    rng: zeroRng,
+  });
+
+  const isFamiliar = (t) => ["CoreA", "CoreB", "CoreC"].includes(t.artist);
+  assert.ok(discOut.filter(isFamiliar).length <= 1, "discovery keeps familiar artists minimal");
+  assert.ok(famOut.filter(isFamiliar).length >= 3, "familiar leans into playlist artists");
+});
+
+test("Session Vibe Window anchors half of seeds near now-playing on large collections", () => {
+  const pool = Array.from({ length: 60 }, (_, i) => mkTrack(`t${i}`, `Artist${i}`));
+  const profile = buildPlaylistProfile(pool);
+  const windowIds = new Set(["t50", "t51", "t52", "t53"]);
+
+  const seeds = selectRepresentativeSeeds(pool, {
+    profile,
+    usedSeedIds: new Set(),
+    seedTokens: new Map(),
+    sessionWindowIds: windowIds,
+    count: 4,
+    rng: zeroRng,
+  });
+
+  assert.equal(seeds.length, 4);
+  const fromWindow = seeds.filter((s) => windowIds.has(s.id));
+  assert.equal(fromWindow.length, 2, "half of seeds anchored in active Session Vibe Window");
+});
+
+test("DJ-aware transitionSlotAffinity rewards back-to-back taste pairs and smooth BPM/LUFS matches", () => {
+  const prev = mkTrack("prev", "PrevBand");
+  const next = mkTrack("next", "NextBand");
+  const smooth = mkTrack("smooth", "PairMate");
+  const jarring = mkTrack("jarring", "RandomLoud");
+
+  const analysis = {
+    prev: { head: 0, tail: 0, lufs: -10, onset: 0, intro: { bpm: 120, at: 0 }, outro: { bpm: 120, at: 0 } },
+    smooth: { head: 0, tail: 0, lufs: -11, onset: 0, intro: { bpm: 122, at: 0 }, outro: { bpm: 122, at: 0 } },
+    jarring: { head: 0, tail: 0, lufs: -22, onset: 0, intro: { bpm: 175, at: 0 }, outro: { bpm: 175, at: 0 } },
+  };
+
+  const ctx = {
+    backToBackPairs: new Map([["pairmate|prevband", 3]]),
+    getAnalysis: (id) => analysis[id] ?? null,
+  };
+
+  const sSmooth = transitionSlotAffinity(smooth, prev, next, ctx);
+  const sJarring = transitionSlotAffinity(jarring, prev, next, ctx);
+  assert.ok(sSmooth > sJarring + 1.5, `expected smooth transition (${sSmooth}) >> jarring (${sJarring})`);
+
+  // Inside spliceSmartRecommendations, jarring ranked #0 should yield to smooth ranked #1 for that slot.
+  const own = [mkTrack("u0", "Other0"), prev, next, mkTrack("u3", "Other3")];
+  const res = spliceSmartRecommendations(own, [jarring, smooth], {
+    interval: 3,
+    firstOffset: 2,
+    slotAffinity: (c, p, n) => transitionSlotAffinity(c, p, n, ctx),
+  });
+  assert.equal(res.tracks[2].id, "smooth", "slot chooses the smoother DJ transition");
+});
+
+test("buildPlaylistProfile captures topArtists names even when tracks lack artistId", () => {
+  const imported = [
+    mkTrack("i1", "Daft Punk feat. Pharrell"),
+    mkTrack("i2", "Daft Punk"),
+    mkTrack("i3", "Justice"),
+  ];
+  const profile = buildPlaylistProfile(imported);
+  assert.equal(profile.topArtistIds.length, 0);
+  assert.equal(profile.topArtists[0].name, "Daft Punk");
+  assert.equal(profile.topArtists[0].count, 2);
 });

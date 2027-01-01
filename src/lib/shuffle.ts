@@ -15,10 +15,17 @@ import type { Track } from "../types";
 import { artistKey } from "./radio-filter";
 
 export type ShuffleStyle = "fewer-repeats" | "standard";
+export type SmartShuffleVibe = "balanced" | "familiar" | "discovery";
 
 export const SHUFFLE_STYLE_LABEL: Record<ShuffleStyle, string> = {
   "fewer-repeats": "Fewer repeats",
   standard: "Standard",
+};
+
+export const SMART_SHUFFLE_VIBE_LABEL: Record<SmartShuffleVibe, string> = {
+  balanced: "Balanced",
+  familiar: "Familiar",
+  discovery: "Discovery",
 };
 
 /** Default ratio for Smart Shuffle: 1 recommendation every 3 playlist tracks. */
@@ -218,17 +225,27 @@ export function pickFreshStartIndex(
   return bestIdx;
 }
 
+export type SmartSlotAffinityFn = (cand: Track, prev: Track, next: Track | undefined) => number;
+
 /**
  * Interleaves Smart Shuffle recommendations into upcoming user tracks without
  * placing two recommendations back-to-back and without disturbing existing
  * Smart Shuffle tracks already spaced in the queue.
  *
- * Returns the updated upcoming slice and how many recommendations were used.
+ * When `slotAffinity` is provided, each slot chooses the candidate that best
+ * transitions between its immediate neighbors (back-to-back taste + cached
+ * BPM/loudness smoothness) while avoiding same-artist neighbors and respecting
+ * the global ranking order.
  */
 export function spliceSmartRecommendations(
   upcomingOwn: readonly Track[],
   recommendations: readonly Track[],
-  opts: { interval?: number; firstOffset?: number; leadingContextCount?: number } = {}
+  opts: {
+    interval?: number;
+    firstOffset?: number;
+    leadingContextCount?: number;
+    slotAffinity?: SmartSlotAffinityFn;
+  } = {}
 ): { tracks: Track[]; inserted: number } {
   if (recommendations.length === 0 || upcomingOwn.length === 0) {
     return { tracks: [...upcomingOwn], inserted: 0 };
@@ -245,17 +262,35 @@ export function spliceSmartRecommendations(
   const out: Track[] = [];
   let inserted = 0;
 
-  /** Pick the highest-ranked recommendation whose artist clashes with neither neighbor. */
+  /** Pick the best recommendation for the slot between prevTrack and nextTrack. */
   const pickForSlot = (prevTrack: Track, nextTrack: Track | undefined): Track | undefined => {
     if (!remaining.length) return undefined;
     const prevArtist = trackArtistGroup(prevTrack);
     const nextArtist = nextTrack ? trackArtistGroup(nextTrack) : "";
-    const idealIdx = remaining.findIndex((cand) => {
+
+    if (!opts.slotAffinity) {
+      const idealIdx = remaining.findIndex((cand) => {
+        const ca = trackArtistGroup(cand);
+        return ca !== prevArtist && (!nextArtist || ca !== nextArtist);
+      });
+      const idx = idealIdx >= 0 ? idealIdx : 0;
+      return remaining.splice(idx, 1)[0];
+    }
+
+    let bestIdx = 0;
+    let bestScore = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < remaining.length; i++) {
+      const cand = remaining[i];
       const ca = trackArtistGroup(cand);
-      return ca !== prevArtist && (!nextArtist || ca !== nextArtist);
-    });
-    const idx = idealIdx >= 0 ? idealIdx : 0;
-    return remaining.splice(idx, 1)[0];
+      const clashes = ca === prevArtist || (nextArtist !== "" && ca === nextArtist);
+      // Preserve global rank priority (small decay by index) while rewarding smooth local transitions.
+      const score = (clashes ? -100 : 0) + opts.slotAffinity(cand, prevTrack, nextTrack) - i * 0.15;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return remaining.splice(bestIdx, 1)[0];
   };
 
   for (let i = 0; i < upcomingOwn.length; i++) {

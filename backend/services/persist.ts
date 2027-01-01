@@ -240,6 +240,7 @@ export async function resetAppData(): Promise<void> {
         "recent-items",
         "listen-journal",
         "home-engagement",
+        "smart-shuffle-memory",
       ]);
       // Enumerate after draining so every ownership archive is accounted for.
       for (const f of rfs().readdirSync(dir)) {

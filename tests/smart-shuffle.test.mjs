@@ -378,3 +378,53 @@ test("Smart Shuffle v2 queries multiple playlist seeds and prioritizes multi-see
     h.restore();
   }
 });
+
+test("Smart Shuffle v3 persists shown & dismissed memory per playlist and purges same-artist upcoming recs on '-'", async () => {
+  const h = await boot({ fadeSeconds: 0, smartShuffle: true });
+  try {
+    const p = h.engine.usePlayer;
+    const lib = h.engine.useLibrary;
+    const mem = h.engine.useSmartShuffleMemory;
+    const plSongs = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"].map((n) => yt(n, `PlArtist ${n}`));
+    const pl = lib.getState().createPlaylist("MemoryTest");
+    for (const s of plSongs) lib.getState().addToPlaylist(pl.id, s);
+
+    // Return two tracks from the same recommended artist + one from another artist.
+    globalThis.__radio = async () => ({
+      tracks: [
+        { ...yt("bad1", "RejectedArtist"), videoType: "song" },
+        { ...yt("bad2", "RejectedArtist"), videoType: "song" },
+        { ...yt("good1", "FreshArtist"), videoType: "song" },
+        { ...yt("good2", "AnotherArtist"), videoType: "song" },
+      ],
+      next: null,
+      seed: { artist: "SeedArtist" },
+    });
+
+    p.getState().playQueue(plSongs, 0, pl.id);
+    p.getState().toggleShuffle();
+    p.getState().toggleShuffle();
+    await settle();
+
+    // Shown recommendations were recorded in persistent per-playlist memory.
+    const shownKeys = Object.keys(mem.getState().byContext[pl.id]?.shown ?? {});
+    assert.ok(shownKeys.length >= 2, "recommended tracks persisted in shown memory");
+
+    // Inject a second upcoming track by the exact same artist as the first smart track to test live purge.
+    const firstSmartIdx = p.getState().queue.findIndex((t) => t.smartShuffle);
+    assert.ok(firstSmartIdx > 0);
+    const firstSmart = p.getState().queue[firstSmartIdx];
+    const extraSameArtist = { ...yt("extra_same", firstSmart.artist), smartShuffle: true };
+    p.setState({ queue: [...p.getState().queue, extraSameArtist] });
+
+    // Dismiss with "-": removes both the dismissed track and future smart tracks by that artist, and persists dismissal.
+    h.engine.dismissSmartTrack(firstSmartIdx);
+    await settle();
+    assert.equal(p.getState().queue.some((t) => t.id === firstSmart.id), false);
+    assert.equal(p.getState().queue.some((t) => t.id === extraSameArtist.id), false, "same-artist future smart track purged live");
+    assert.ok(mem.getState().byContext[pl.id]?.dismissed?.[firstSmart.id], "dismissal persisted in per-playlist memory");
+  } finally {
+    await settle();
+    h.restore();
+  }
+});

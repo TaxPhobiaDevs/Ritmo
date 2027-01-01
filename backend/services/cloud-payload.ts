@@ -224,6 +224,8 @@ export function validateCloudPayload(name: string, payload: unknown): boolean {
         if (typeof v !== "string" || !["off", "quiet", "normal", "loud"].includes(v)) { delete state[key]; sanitized = true; }
       } else if (key === "shuffleStyle") {
         if (typeof v !== "string" || !["fewer-repeats", "standard"].includes(v)) { delete state[key]; sanitized = true; }
+      } else if (key === "smartShuffleVibe") {
+        if (typeof v !== "string" || !["balanced", "familiar", "discovery"].includes(v)) { delete state[key]; sanitized = true; }
       } else if (key === "matchLanguage") {
         if (!matchLanguageOk(v)) { delete state[key]; sanitized = true; }
       } else if (["downloadQuality", "streamingQuality"].includes(key)) {

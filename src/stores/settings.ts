@@ -3,10 +3,10 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { storage } from "../lib/persist";
 import type { MatchLanguage } from "../shared/track-match";
-import type { ShuffleStyle } from "../lib/shuffle";
+import type { ShuffleStyle, SmartShuffleVibe } from "../lib/shuffle";
 
-export type { ShuffleStyle };
-export { SHUFFLE_STYLE_LABEL } from "../lib/shuffle";
+export type { ShuffleStyle, SmartShuffleVibe };
+export { SHUFFLE_STYLE_LABEL, SMART_SHUFFLE_VIBE_LABEL } from "../lib/shuffle";
 
 export type StreamQuality = "low" | "medium" | "high" | "lossless";
 export type DownloadQuality = "standard" | "high" | "lossless";
@@ -57,6 +57,8 @@ interface SettingsState {
   shuffleStyle: ShuffleStyle;
   /** Include Smart Shuffle as the 3rd state on the Shuffle toggle for eligible playlists. */
   smartShuffleEnabled: boolean;
+  /** Smart Shuffle familiarity vs discovery balance ("balanced" | "familiar" | "discovery"). */
+  smartShuffleVibe: SmartShuffleVibe;
   /** 0.5..2 — persisted playback speed (pitch-preserving) */
   playbackSpeed: number;
   /** Audio output device (setSinkId). "" follows the system default. */
@@ -127,6 +129,7 @@ interface SettingsState {
   setAutoplay(v: boolean): void;
   setShuffleStyle(style: ShuffleStyle): void;
   setSmartShuffleEnabled(v: boolean): void;
+  setSmartShuffleVibe(v: SmartShuffleVibe): void;
   setPlaybackSpeed(v: number): void;
   setAudioSinkId(sinkId: string): void;
   setEqEnabled(v: boolean): void;
@@ -181,6 +184,7 @@ export const useSettings = create<SettingsState>()(
       autoplay: true,
       shuffleStyle: "fewer-repeats",
       smartShuffleEnabled: true,
+      smartShuffleVibe: "balanced",
       playbackSpeed: 1,
       audioSinkId: "",
       eqEnabled: false,
@@ -231,6 +235,7 @@ export const useSettings = create<SettingsState>()(
       setAutoplay: (autoplay) => set({ autoplay }),
       setShuffleStyle: (shuffleStyle) => set({ shuffleStyle }),
       setSmartShuffleEnabled: (smartShuffleEnabled) => set({ smartShuffleEnabled }),
+      setSmartShuffleVibe: (smartShuffleVibe) => set({ smartShuffleVibe }),
       setPlaybackSpeed: (playbackSpeed) => set({ playbackSpeed: Math.min(2, Math.max(0.5, playbackSpeed)) }),
       setAudioSinkId: (audioSinkId) => set({ audioSinkId }),
       setEqEnabled: (eqEnabled) => set({ eqEnabled }),

@@ -14,6 +14,7 @@ import {
   stripSmartFlag,
   trackArtistGroup,
   type ShuffleOptions,
+  type SmartSlotAffinityFn,
 } from "../lib/shuffle";
 import type { Track } from "../types";
 import { useLibrary } from "./library";
@@ -283,9 +284,11 @@ interface PlayerState {
   /** AutoPlay found nothing to continue with: stop where the queue ended. */
   stopAwaiting(): void;
   /** Splice Smart Shuffle recommendations into upcoming context tracks (~1:3 ratio). */
-  injectSmartTracks(tracks: Track[]): number;
+  injectSmartTracks(tracks: Track[], slotAffinity?: SmartSlotAffinityFn): number;
   /** Remove all upcoming Smart Shuffle tracks without interrupting playback. */
   dropSmartTracks(): void;
+  /** Remove upcoming Smart Shuffle tracks matching a dismissed artist (live queue adaptation). */
+  dropUpcomingSmartByArtist(artistNorm: string): void;
   /** Promote a Smart Shuffle track into a normal track (after '+' save). */
   promoteSmartTrack(index: number): void;
   next(manual?: boolean): void;
@@ -564,7 +567,7 @@ export const usePlayer = create<PlayerState>()(
         if (get().awaitingAutoplay) set({ awaitingAutoplay: false, playing: false });
       },
 
-      injectSmartTracks(incoming) {
+      injectSmartTracks(incoming, slotAffinity) {
         const s = get();
         if (!s.shuffle || !s.smartShuffle || !s.queue.length) return 0;
         const present = new Set(s.queue.slice(s.index).map((t) => t.id));
@@ -586,6 +589,7 @@ export const usePlayer = create<PlayerState>()(
           interval: SMART_SHUFFLE_INTERVAL,
           firstOffset: SMART_SHUFFLE_FIRST_OFFSET,
           leadingContextCount: s.queue[s.index]?.smartShuffle ? 0 : Math.min(leadingContextCount, SMART_SHUFFLE_FIRST_OFFSET - 1),
+          slotAffinity,
         });
         if (!inserted) return 0;
         set({
@@ -600,6 +604,17 @@ export const usePlayer = create<PlayerState>()(
         const end = s.queue.length - autoplayTail(s);
         if (!s.queue.slice(s.index + 1, end).some((t) => t.smartShuffle)) return;
         set({ queue: withoutUpcomingSmart(s), autoplayCount: autoplayTail(s) });
+      },
+
+      dropUpcomingSmartByArtist(artistNorm) {
+        if (!artistNorm) return;
+        const s = get();
+        const tail = autoplayTail(s);
+        const end = s.queue.length - tail;
+        const upcoming = s.queue.slice(s.index + 1, end);
+        const filtered = upcoming.filter((t) => !(t.smartShuffle && trackArtistGroup(t) === artistNorm));
+        if (filtered.length === upcoming.length) return;
+        set({ queue: [...s.queue.slice(0, s.index + 1), ...filtered, ...s.queue.slice(end)], autoplayCount: tail });
       },
 
       promoteSmartTrack(i) {

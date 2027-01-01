@@ -1,40 +1,56 @@
 /**
- * Smart Shuffle v2 engine — mirrors Spotify's Smart Shuffle on top of Ritmo's
- * YouTube Music bridge and local taste signals.
+ * Smart Shuffle v3 engine — mirrors and improves on Spotify's Smart Shuffle
+ * using Ritmo's YouTube Music bridge, cached artist graph, persistent
+ * per-playlist memory, local taste signals, and cached audio analysis.
  *
- * How it selects recommendations:
- *  1. Profiles the active playlist (core artists, duration pacing, studio vs live/remix).
- *  2. Queries 4 representative playlist seeds in parallel via YouTube Music radio
- *     and computes multi-seed consensus (tracks nominated by multiple seeds rise
- *     sharply — our closest proxy to Spotify's playlist co-occurrence graph).
- *  3. Enriches candidates with ArtistBundle data (12h-cached "Fans might also like"
- *     related artists + missing top songs from core playlist artists).
- *  4. Ranks candidates using playlist consensus + Ritmo's real local taste signals
- *     (Liked Songs / other playlists, followed artists, listening journal, skip
- *     penalties, Home "Not interested" hides, and session +/-/30s-skip feedback).
- *  5. Splices non-destructively at ~1:3 ratio while avoiding same-artist neighbors.
+ * Key capabilities:
+ *  1. Profiles the active playlist (core artists, duration pacing, studio vs alt versions)
+ *     and resolves missing `artistId`s via `artistMeta` so imported Spotify/Apple
+ *     playlists unlock the "Fans might also like" related-artist graph.
+ *  2. Uses Session Vibe Window on large collections (>40 tracks, e.g. Liked Songs)
+ *     to anchor half of the seeds near the listener's current queue position.
+ *  3. Runs 4 representative playlist radio queries + cached artist bundles in parallel
+ *     and scores multi-seed consensus + personal taste + vibe preset (`balanced` /
+ *     `familiar` / `discovery`) + 14-day per-playlist anti-echo-chamber cooldown.
+ *  4. Splices non-destructively at ~1:3 ratio with DJ-aware transition scoring
+ *     (`backToBack` artist pairs + cached `peekAnalysis` BPM/LUFS) and no same-artist
+ *     neighbors.
+ *  5. Live queue adaptation: "-" / <30s skips immediately purge future queued
+ *     recommendations by the same artist and persist across restarts; "+" promotes
+ *     the track and makes it a priority seed for the next batch.
  */
 import { create } from "zustand";
 import { autoplayTail, canSmartShuffleContext, isRadioSeed, usePlayer } from "../stores/player";
+import { peekArtistMeta, resolveArtistMeta } from "../stores/artistMeta";
 import { useHomeEngagement, hiddenNow } from "../stores/homeEngagement";
 import { useJournal } from "../stores/journal";
 import { useLibrary } from "../stores/library";
 import { useListening } from "../stores/listening";
 import { useSettings } from "../stores/settings";
+import { readContextMemory, useSmartShuffleMemory } from "../stores/smartShuffleMemory";
 import { useUI } from "../stores/ui";
 import { inRoom } from "../stores/room";
 import type { RadioPage, Track } from "../types";
+import { peekAnalysis } from "./analysis";
 import { requireBridge } from "./bridge";
 import { shortTitle } from "./format";
 import { artistKey, recordingKey } from "./radio-filter";
 import { getArtistBundle, peekBundle } from "./recs/candidates";
-import { DAY_MS, fadedCount, latelyByArtist } from "./recs/taste";
-import { SMART_SHUFFLE_FIRST_OFFSET, SMART_SHUFFLE_INTERVAL, stripSmartFlag } from "./shuffle";
+import { DAY_MS, backToBack, fadedCount, latelyByArtist } from "./recs/taste";
+import {
+  SMART_SHUFFLE_FIRST_OFFSET,
+  SMART_SHUFFLE_INTERVAL,
+  stripSmartFlag,
+  trackArtistGroup,
+  type SmartSlotAffinityFn,
+} from "./shuffle";
 import {
   buildPlaylistProfile,
   rankSmartCandidates,
   selectRepresentativeSeeds,
+  transitionSlotAffinity,
   type PersonalSignals,
+  type PlaylistCoreArtist,
   type RadioSourceBatch,
 } from "./smartShuffleRank";
 
@@ -46,6 +62,8 @@ const BATCH_LIMIT = 8;
 const SEEDS_PER_BATCH = 4;
 /** Core playlist artist bundles consulted per batch (12h cached in useBundleCache). */
 const ARTIST_BUNDLES_PER_BATCH = 3;
+/** Collections larger than this activate the Session Vibe Window around now-playing. */
+const LARGE_COLLECTION_THRESHOLD = 40;
 /** Cooldown after an empty/offline fetch so we never spin in a tight loop. */
 const RETRY_AFTER_MS = 30_000;
 
@@ -142,10 +160,11 @@ function radio(id: string, next?: string | null): Promise<RadioPage | null> {
     .catch(() => null);
 }
 
-/** Collect real local taste & negative signals already maintained by Ritmo's stores. */
+/** Collect real local taste, persistent memory, and negative signals from Ritmo's stores. */
 function collectPersonalSignals(
   playingFrom: string | null,
   relatedArtistVotes: ReadonlyMap<string, number>,
+  memory: ReturnType<typeof readContextMemory>,
   now: number
 ): PersonalSignals {
   const lib = useLibrary.getState();
@@ -187,36 +206,55 @@ function collectPersonalSignals(
     hiddenTrackIds,
     hiddenArtistWeights,
     sessionDismissedArtists: dismissedArtistCounts,
+    persistentDismissedArtists: memory.dismissedArtistWeights,
+    recentShownIds: memory.recentShownIds,
     relatedArtistVotes,
   };
 }
 
-/** Fetch artist bundles (cached 12h) for core playlist artists to harvest related-artist graph & bridge songs. */
+/**
+ * Resolve artistIds for core playlist artists (falling back to artistMeta cache/search
+ * when imported playlists lack artistId) and harvest related artists + bridge songs.
+ */
 async function fetchArtistGraphContext(
-  topArtistIds: readonly string[],
+  topArtists: readonly PlaylistCoreArtist[],
   gen: number
 ): Promise<{ relatedVotes: Map<string, number>; bridgeTracks: Track[] }> {
   const relatedVotes = new Map<string, number>();
   const bridgeTracks: Track[] = [];
-  if (!topArtistIds.length) return { relatedVotes, bridgeTracks };
+  if (!topArtists.length) return { relatedVotes, bridgeTracks };
 
   const bridge = requireBridge();
   const canFetchArtist = typeof bridge.getArtist === "function";
-  const ids = topArtistIds.slice(0, ARTIST_BUNDLES_PER_BATCH);
+  const canSearch = typeof bridge.search === "function";
+  const core = topArtists.slice(0, ARTIST_BUNDLES_PER_BATCH);
+
+  const resolvedIds = await Promise.all(
+    core.map(async (artist) => {
+      if (artist.artistId) return artist.artistId;
+      const cached = peekArtistMeta(artist.name);
+      if (cached?.id) return cached.id;
+      if (!canSearch) return "";
+      const meta = await resolveArtistMeta(artist.name).catch(() => null);
+      return meta?.id ?? "";
+    })
+  );
+  if (gen !== generation) return { relatedVotes, bridgeTracks };
+
+  const uniqueIds = [...new Set(resolvedIds.filter(Boolean))];
+  if (!uniqueIds.length) return { relatedVotes, bridgeTracks };
 
   const bundles = await Promise.all(
-    ids.map((id) => (canFetchArtist ? getArtistBundle(id).catch(() => null) : Promise.resolve(peekBundle(id))))
+    uniqueIds.map((id) => (canFetchArtist ? getArtistBundle(id).catch(() => null) : Promise.resolve(peekBundle(id))))
   );
   if (gen !== generation) return { relatedVotes, bridgeTracks };
 
   const relatedIds = new Map<string, number>();
   for (const b of bundles) {
     if (!b) continue;
-    // Top songs of core playlist artists (missing tracks become strong familiarity candidates).
     for (const s of b.topSongs.slice(0, 12)) {
       if (isRadioSeed(s.id) && !s.episode) bridgeTracks.push(s);
     }
-    // Aggregate "Fans might also like" votes across the playlist's core artists.
     for (const rel of b.related) {
       const ak = artistKey(rel.name);
       if (ak) relatedVotes.set(ak, (relatedVotes.get(ak) ?? 0) + 1);
@@ -224,7 +262,7 @@ async function fetchArtistGraphContext(
     }
   }
 
-  // Zero-network bonus: if any related artist is already cached in useBundleCache, include its top songs too.
+  // Zero-network bonus: if any multi-voted related artist is already in useBundleCache, include its top songs too.
   for (const [relId] of [...relatedIds.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)) {
     const cached = peekBundle(relId);
     if (!cached) continue;
@@ -236,15 +274,27 @@ async function fetchArtistGraphContext(
   return { relatedVotes, bridgeTracks };
 }
 
+/** Build DJ-aware transition scorer from backToBack journal pairs + cached audio analysis. */
+function buildSlotAffinity(): SmartSlotAffinityFn {
+  const pairs = backToBack(useJournal.getState().entries);
+  return (cand, prev, next) =>
+    transitionSlotAffinity(cand, prev, next, {
+      backToBackPairs: pairs,
+      getAnalysis: peekAnalysis,
+    });
+}
+
 async function fetchSmartBatch(gen: number): Promise<Track[]> {
   const p = usePlayer.getState();
+  const now = Date.now();
   const sourceTracks = sourceCollectionTracks(p.playingFrom);
   const nonSmartQueue = p.queue.filter((t) => !t.smartShuffle && !t.episode);
   const profileSource = sourceTracks.length ? sourceTracks : nonSmartQueue;
   const profile = buildPlaylistProfile(profileSource);
+  const memory = readContextMemory(p.playingFrom, now);
 
-  const excludeIds = new Set<string>([...dismissedIds, ...injectedIds]);
-  const excludeKeys = new Set<string>([...dismissedKeys, ...injectedKeys]);
+  const excludeIds = new Set<string>([...dismissedIds, ...memory.dismissedIds, ...injectedIds]);
+  const excludeKeys = new Set<string>([...dismissedKeys, ...memory.dismissedKeys, ...injectedKeys]);
   addKeys(p.queue, excludeIds, excludeKeys);
   addKeys(sourceTracks, excludeIds, excludeKeys);
   if (useSettings.getState().dontRepeatSuggestions) {
@@ -269,11 +319,24 @@ async function fetchSmartBatch(gen: number): Promise<Track[]> {
     }
   }
 
+  // Session Vibe Window: on large collections (>40 tracks, e.g. Liked Songs), anchor
+  // half of the seeds near the listener's current queue position for local vibe coherence.
+  let sessionWindowIds: Set<string> | undefined;
+  if (seedPool.length > LARGE_COLLECTION_THRESHOLD) {
+    sessionWindowIds = new Set<string>();
+    const end = p.queue.length - autoplayTail(p);
+    for (let i = Math.max(0, p.index - 2); i < Math.min(end, p.index + 10); i++) {
+      const t = p.queue[i];
+      if (t && !t.smartShuffle && !t.episode && isRadioSeed(t.id)) sessionWindowIds.add(t.id);
+    }
+  }
+
   const seeds = selectRepresentativeSeeds(seedPool, {
     profile,
     usedSeedIds,
     seedTokens,
     positiveSeedIds: positiveIds,
+    sessionWindowIds,
     count: SEEDS_PER_BATCH,
   });
   if (!seeds.length) return [];
@@ -289,7 +352,7 @@ async function fetchSmartBatch(gen: number): Promise<Track[]> {
         return { seed: s, res };
       })
     ),
-    fetchArtistGraphContext(profile.topArtistIds, gen),
+    fetchArtistGraphContext(profile.topArtists, gen),
   ]);
   if (gen !== generation) return [];
 
@@ -306,12 +369,13 @@ async function fetchSmartBatch(gen: number): Promise<Track[]> {
 
   if (!radioBatches.length && !artistGraph.bridgeTracks.length) return [];
 
-  const signals = collectPersonalSignals(p.playingFrom, artistGraph.relatedVotes, Date.now());
+  const signals = collectPersonalSignals(p.playingFrom, artistGraph.relatedVotes, memory, now);
   return rankSmartCandidates(radioBatches, artistGraph.bridgeTracks, {
     profile,
     excludeIds,
     excludeKeys,
     signals,
+    vibe: useSettings.getState().smartShuffleVibe,
     limit: BATCH_LIMIT,
   });
 }
@@ -326,10 +390,16 @@ function refill(): Promise<void> {
       if (gen !== generation) return;
       if (batch.length) {
         failedAt = 0;
-        const inserted = usePlayer.getState().injectSmartTracks(batch);
+        const p = usePlayer.getState();
+        const beforeSmart = new Set(p.queue.filter((t) => t.smartShuffle).map((t) => t.id));
+        const inserted = p.injectSmartTracks(batch, buildSlotAffinity());
         if (inserted > 0) {
-          const smartInQueue = usePlayer.getState().queue.filter((t) => t.smartShuffle);
-          addKeys(smartInQueue, injectedIds, injectedKeys);
+          const afterState = usePlayer.getState();
+          const newlyAdded = afterState.queue.filter((t) => t.smartShuffle && !beforeSmart.has(t.id));
+          addKeys(newlyAdded, injectedIds, injectedKeys);
+          if (afterState.playingFrom) {
+            useSmartShuffleMemory.getState().recordShown(afterState.playingFrom, newlyAdded);
+          }
         }
         return;
       }
@@ -361,7 +431,8 @@ function refill(): Promise<void> {
 /**
  * "+" action on a Smart Shuffle track (matching Spotify's plus button):
  * Adds the track permanently to the active playlist (or Liked Songs), promotes
- * it in the queue so the sparkle disappears, and records positive feedback.
+ * it in the queue so the sparkle disappears, unblocks it from memory if needed,
+ * and prioritizes it as a seed for the next batch.
  */
 export function saveSmartTrack(queueIndex: number): boolean {
   const p = usePlayer.getState();
@@ -389,6 +460,7 @@ export function saveSmartTrack(queueIndex: number): boolean {
     );
   }
 
+  if (p.playingFrom) useSmartShuffleMemory.getState().unblockTrack(p.playingFrom, clean);
   p.promoteSmartTrack(queueIndex);
   if (!positiveSeedTracks.some((t) => t.id === clean.id)) {
     positiveSeedTracks.unshift(clean);
@@ -399,8 +471,9 @@ export function saveSmartTrack(queueIndex: number): boolean {
 
 /**
  * "-" action on a Smart Shuffle track (matching Spotify's minus button):
- * Immediately removes the track from the queue (skipping if playing), blocks it
- * for the session, and penalizes its artist for subsequent batches.
+ * Removes the track immediately (skipping if playing), persists the dismissal
+ * for this playlist across restarts, and immediately purges any other upcoming
+ * Smart Shuffle recommendations by the same artist from the queue.
  */
 export function dismissSmartTrack(queueIndex: number): void {
   const p = usePlayer.getState();
@@ -411,10 +484,13 @@ export function dismissSmartTrack(queueIndex: number): void {
   if (key) dismissedKeys.add(key);
   const ak = artistKey(track.artist);
   if (ak) dismissedArtistCounts.set(ak, (dismissedArtistCounts.get(ak) ?? 0) + 1);
+  if (p.playingFrom) useSmartShuffleMemory.getState().recordDismissed(p.playingFrom, track);
+  const group = trackArtistGroup(track);
   p.removeAt(queueIndex);
+  usePlayer.getState().dropUpcomingSmartByArtist(group);
 }
 
-/** Reset session feedback (used by tests). */
+/** Reset session & persistent feedback (used by tests). */
 export function resetSmartShuffleSession(): void {
   resetContext();
   dismissedIds.clear();
@@ -422,13 +498,13 @@ export function resetSmartShuffleSession(): void {
   dismissedArtistCounts.clear();
   positiveSeedTracks.length = 0;
   notifiedEmptyForGen = -1;
+  useSmartShuffleMemory.getState().clearAll();
 }
 
 export function initSmartShuffle(): void {
   if (started) return;
   started = true;
 
-  // Enforce settings on startup (e.g. synced settings disabled Smart Shuffle).
   if (!useSettings.getState().smartShuffleEnabled && usePlayer.getState().smartShuffle) {
     usePlayer.getState().dropSmartTracks();
     usePlayer.setState({ smartShuffle: false });
@@ -445,6 +521,8 @@ export function initSmartShuffle(): void {
         if (key) dismissedKeys.add(key);
         const ak = artistKey(prevTrack.artist);
         if (ak) dismissedArtistCounts.set(ak, (dismissedArtistCounts.get(ak) ?? 0) + 1);
+        if (prev.playingFrom) useSmartShuffleMemory.getState().recordDismissed(prev.playingFrom, prevTrack);
+        usePlayer.getState().dropUpcomingSmartByArtist(trackArtistGroup(prevTrack));
       } else if (prev.position >= 30 || (prev.duration > 0 && prev.position >= prev.duration - 5)) {
         const clean = stripSmartFlag(prevTrack);
         if (!positiveSeedTracks.some((t) => t.id === clean.id)) {
@@ -463,12 +541,10 @@ export function initSmartShuffle(): void {
     if (smartActive !== lastSmartActive) {
       lastSmartActive = smartActive;
       if (!smartActive) {
-        // Cancel any in-flight Smart Shuffle fetch immediately on OFF.
         generation += 1;
         failedAt = 0;
         useSmartShuffleInfo.setState({ loading: false });
       } else {
-        // Reset failure cooldown when the user explicitly toggles Smart Shuffle on.
         failedAt = 0;
       }
     }
@@ -477,11 +553,19 @@ export function initSmartShuffle(): void {
   });
 
   useSettings.subscribe((s, prev) => {
-    if (s.smartShuffleEnabled === prev.smartShuffleEnabled) return;
-    if (!s.smartShuffleEnabled && usePlayer.getState().smartShuffle) {
+    if (s.smartShuffleEnabled !== prev.smartShuffleEnabled) {
+      if (!s.smartShuffleEnabled && usePlayer.getState().smartShuffle) {
+        generation += 1;
+        usePlayer.getState().dropSmartTracks();
+        usePlayer.setState({ smartShuffle: false });
+      }
+    }
+    if (s.smartShuffleVibe !== prev.smartShuffleVibe && usePlayer.getState().smartShuffle) {
+      // Vibe changed live: clear unplayed smart tracks and re-fetch with the new balance.
       generation += 1;
+      failedAt = 0;
       usePlayer.getState().dropSmartTracks();
-      usePlayer.setState({ smartShuffle: false });
+      if (wantsMore()) void refill();
     }
   });
 
