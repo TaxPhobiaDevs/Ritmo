@@ -267,7 +267,7 @@ test("Smart Shuffle vibe presets shift familiar vs discovery balance as configur
   });
 
   const isFamiliar = (t) => ["CoreA", "CoreB", "CoreC"].includes(t.artist);
-  assert.ok(discOut.filter(isFamiliar).length <= 1, "discovery keeps familiar artists minimal");
+  assert.equal(discOut.filter(isFamiliar).length, 0, "discovery detaches completely from playlist artists when new artists exist");
   assert.ok(famOut.filter(isFamiliar).length >= 3, "familiar leans into playlist artists");
 });
 

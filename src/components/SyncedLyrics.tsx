@@ -205,20 +205,132 @@ export function LyricsView({
   }
 
   return (
+    <PlainLines
+      text={staticText}
+      plainRoman={lyrics.plain ? lyrics.plainRoman : null}
+      syncedLines={!lyrics.plain ? lines : null}
+      variant={variant}
+      romanOn={romanOn}
+      source={lyrics.source}
+    />
+  );
+}
+
+/* ======================================================== plain (unsynced) */
+
+const SECTION_TAG = /^\[([^\]]{1,48})]$/;
+
+function plainLineSizeClass(variant: LyricsVariant): string {
+  switch (variant) {
+    case "hero":
+      return "font-display text-[clamp(24px,2.8vw,40px)] leading-[1.28] tracking-[-0.025em] font-extrabold";
+    case "large":
+      return "font-display text-[28px] leading-[1.3] tracking-[-0.025em] font-extrabold";
+    default:
+      return "font-display text-[20px] leading-[1.38] tracking-[-0.02em] font-extrabold";
+  }
+}
+
+interface PlainEntry {
+  kind: "line" | "section" | "break";
+  text: string;
+  roman?: string | null;
+}
+
+function PlainLines({
+  text,
+  plainRoman,
+  syncedLines,
+  variant,
+  romanOn,
+  source,
+}: {
+  text: string;
+  plainRoman?: string | null;
+  syncedLines?: SyncedLyricLine[] | null;
+  variant: LyricsVariant;
+  romanOn: boolean;
+  source?: string;
+}) {
+  const entries = useMemo<PlainEntry[]>(() => {
+    // When syncedLyrics is simply toggled off, keep the synced lines' own provider romanizations.
+    if (syncedLines && syncedLines.length > 0) {
+      return syncedLines
+        .filter((l) => !l.gap && l.text.trim().length > 0)
+        .map((l): PlainEntry => ({ kind: "line", text: l.text.trim(), roman: l.roman ?? null }));
+    }
+    const rawLines = text.split(/\r?\n/);
+    const romLines = plainRoman ? plainRoman.split(/\r?\n/) : null;
+    const out: PlainEntry[] = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const trimmed = rawLines[i].trim();
+      if (!trimmed) {
+        if (out.length > 0 && out[out.length - 1].kind !== "break") {
+          out.push({ kind: "break", text: "" });
+        }
+        continue;
+      }
+      const sec = SECTION_TAG.exec(trimmed);
+      if (sec) {
+        out.push({ kind: "section", text: sec[1].trim() });
+        continue;
+      }
+      const providerRoman = romLines?.[i]?.trim() || null;
+      out.push({ kind: "line", text: trimmed, roman: providerRoman });
+    }
+    while (out.length > 0 && out[out.length - 1].kind === "break") out.pop();
+    return out;
+  }, [text, plainRoman, syncedLines]);
+
+  const sizeClass = plainLineSizeClass(variant);
+  const subClass = subLineClass(variant);
+  const padY = variant === "hero" ? "py-10" : variant === "large" ? "py-8" : "py-5";
+  const lineGap = variant === "hero" ? "space-y-4" : variant === "large" ? "space-y-3.5" : "space-y-2.5";
+
+  return (
     <div
       className="flex flex-col flex-1 min-h-0"
       style={{
-        WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, #000 8%, #000 92%, transparent 100%)",
-        maskImage: "linear-gradient(to bottom, transparent 0%, #000 8%, #000 92%, transparent 100%)",
+        WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, #000 7%, #000 92%, transparent 100%)",
+        maskImage: "linear-gradient(to bottom, transparent 0%, #000 7%, #000 92%, transparent 100%)",
       }}
     >
-      <pre
-        className={`scroll-host relative flex-1 min-h-0 overflow-y-auto whitespace-pre-wrap font-sans text-ink-hi/85 ${
-          hero ? "h-full text-[17px] leading-8 py-6" : large ? "h-full text-[15px] leading-7 py-6" : "text-[13px] leading-6 py-4"
-        }`}
-      >
-        {staticText}
-      </pre>
+      <div className={`scroll-host relative flex-1 min-h-0 overflow-y-auto px-1 ${padY}`}>
+        <div className={`max-w-[780px] ${lineGap}`}>
+          {entries.map((entry, i) => {
+            if (entry.kind === "break") {
+              return <div key={i} aria-hidden="true" className={variant === "compact" ? "h-2" : "h-4"} />;
+            }
+            if (entry.kind === "section") {
+              return (
+                <div
+                  key={i}
+                  className={`text-[11px] uppercase tracking-[0.14em] font-bold text-ink-hi/40 select-none ${
+                    i > 0 ? "pt-4" : ""
+                  }`}
+                >
+                  {entry.text}
+                </div>
+              );
+            }
+            const rtl = RTL.test(entry.text);
+            const roman = romanOn ? (entry.roman ?? romanize(entry.text)) : null;
+            return (
+              <p
+                key={i}
+                dir={rtl ? "rtl" : undefined}
+                className={`${sizeClass} text-ink-hi/90 select-text ${rtl ? "text-right" : "text-left"}`}
+              >
+                <span>{entry.text}</span>
+                {roman && <span className={`block mt-1 text-ink-hi/55 ${subClass}`}>{roman}</span>}
+              </p>
+            );
+          })}
+          <p className="pt-6 text-[12px] font-medium text-ink-hi/45">
+            {source ? `Lyrics from ${source} · Not time-synced` : "Not time-synced"}
+          </p>
+        </div>
+      </div>
     </div>
   );
 }
@@ -271,6 +383,9 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
   const liveRef = useRef(live);
   const linesRef = useRef(lines);
   linesRef.current = lines;
+  const playbackSpeed = useSettings((s) => s.playbackSpeed);
+  const playbackSpeedRef = useRef(playbackSpeed);
+  playbackSpeedRef.current = playbackSpeed;
   const refreshLive = useCallback((at: number): void => {
     const next = liveAt(linesRef.current, at);
     if (sameLive(next, liveRef.current)) return;
@@ -382,7 +497,8 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
         container.scrollTop = target;
         return;
       }
-      glide.current = { from, delta, startedAt: performance.now(), durationMs: leadMs(linesRef.current, clock()), focus: index };
+      const rate = Math.max(0.5, playbackSpeedRef.current || 1);
+      glide.current = { from, delta, startedAt: performance.now(), durationMs: leadMs(linesRef.current, clock()) / rate, focus: index };
     },
     [targetFor, clearFans, still, clock],
   );

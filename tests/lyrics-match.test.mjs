@@ -232,4 +232,14 @@ test("answers are taken in priority order", async () => {
   // A source that never answers is passed over at the ceiling.
   ({ pick } = await takeInPriorityOrder([() => new Promise(() => {}), later(timed("next"), 5)], [false, false], false, 80));
   assert.equal(pick.source, "next");
+
+  // A durationStretched match (e.g. studio lyrics matched to a longer music video) yields to an exact-duration synced match,
+  // but still serves as fallback ahead of plain text when no exact-duration synced source answers.
+  const stretched = (source, word = true) => ({ source, wordSynced: word, durationStretched: true, lines: [{ time: 1, text: "la" }] });
+  for (const prioritizeWordSync of [false, true]) {
+    ({ pick } = await takeInPriorityOrder([later(stretched("lrc.red", true), 5), later(timed("lrclib", false), 15)], [false, false], prioritizeWordSync, 1000));
+    assert.equal(pick.source, "lrclib");
+  }
+  ({ pick } = await takeInPriorityOrder([later(stretched("lrc.red", true), 5), later(plain("genius"), 5)], [false, false], true, 1000));
+  assert.equal(pick.source, "lrc.red");
 });

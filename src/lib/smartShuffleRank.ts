@@ -93,25 +93,25 @@ interface VibeWeights {
 
 const VIBE_WEIGHTS: Record<SmartShuffleVibe, VibeWeights> = {
   balanced: {
-    maxPlaylistArtistShare: 0.4,
-    familiarArtistBonus: 1.8,
+    maxPlaylistArtistShare: 0.35,
+    familiarArtistBonus: 1.6,
     personalBridgeBonus: 1.6,
-    relatedArtistUnit: 1.4,
-    discoveryArtistBonus: 0,
+    relatedArtistUnit: 1.5,
+    discoveryArtistBonus: 0.3,
   },
   familiar: {
-    maxPlaylistArtistShare: 0.65,
-    familiarArtistBonus: 2.5,
-    personalBridgeBonus: 2.3,
+    maxPlaylistArtistShare: 0.7,
+    familiarArtistBonus: 2.6,
+    personalBridgeBonus: 2.4,
     relatedArtistUnit: 1.6,
     discoveryArtistBonus: 0,
   },
   discovery: {
-    maxPlaylistArtistShare: 0.15,
-    familiarArtistBonus: 0.3,
-    personalBridgeBonus: 0.7,
-    relatedArtistUnit: 1.9,
-    discoveryArtistBonus: 1.5,
+    maxPlaylistArtistShare: 0,
+    familiarArtistBonus: -1.2,
+    personalBridgeBonus: 1.4,
+    relatedArtistUnit: 2.2,
+    discoveryArtistBonus: 2.0,
   },
 };
 

@@ -23,3 +23,18 @@ test("Latin lines and kanji are left alone", () => {
   assert.equal(romanize("Hello world"), null);
   assert.equal(romanize("東京の夜"), null, "kanji needs a dictionary");
 });
+
+test("Indic precomposed nukta, ZWJ/ZWNJ, and South Indian anusvara read accurately", () => {
+  assert.equal(romanize("\u095e\u093f\u0930"), "fir", "precomposed Devanagari fa (0x095E) is never dropped");
+  assert.equal(romanize("మనం"), "manam", "word-final Telugu anusvara reads as m");
+  assert.equal(romanize("ప్రే\u200dమ"), "prema", "ZWJ inside Indic word does not corrupt akshara count");
+});
+
+test("Korean phonological assimilation and standalone Jamo read naturally", () => {
+  assert.equal(romanize("합니다"), "hamnida");
+  assert.equal(romanize("없는"), "eomneun");
+  assert.equal(romanize("있는"), "inneun");
+  assert.equal(romanize("같이"), "gachi");
+  assert.equal(romanize("좋아"), "joa");
+  assert.equal(romanize("ㅋㅋㅋ"), "kkk");
+});

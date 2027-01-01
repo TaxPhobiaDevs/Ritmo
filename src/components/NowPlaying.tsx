@@ -484,6 +484,8 @@ export function NowPlaying() {
   // by prefetchLyrics the moment a track starts). No second lyrics pipeline.
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
+  const decodedDuration = usePlayer((s) => (s.duration > 0 ? Math.round(s.duration) : 0));
+  const effectiveDuration = track?.duration ? Math.round(track.duration) : decodedDuration;
   useEffect(() => {
     if (!open || !track) {
       setLyrics(null);
@@ -492,7 +494,7 @@ export function NowPlaying() {
     let cancelled = false;
     setLyrics(null);
     setLyricsLoading(true);
-    void requestLyrics(track).then((r) => {
+    void requestLyrics(track, effectiveDuration).then((r) => {
       if (cancelled) return;
       setLyrics(r ?? null);
       setLyricsLoading(false);
@@ -500,7 +502,7 @@ export function NowPlaying() {
     return () => {
       cancelled = true;
     };
-  }, [track?.id, open]);
+  }, [track?.id, open, effectiveDuration]);
 
   // This song's nudge plus this device's lyrics timing; nothing automatic.
   const lyricsOffset = useLyricsOffset(track?.id);

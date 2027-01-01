@@ -22,35 +22,50 @@ import type { LyricsResult, Track } from "../types";
    view opens with words already on screen instead of a spinner over silence.
    The same cache serves the fullscreen player's lyrics panel. */
 const lyricsCache = new Map<string, Promise<LyricsResult | null>>();
+const lyricsCacheDur = new Map<string, number>();
 
-export function requestLyrics(track: Track): Promise<LyricsResult | null> {
+export function requestLyrics(track: Track, decodedDuration?: number): Promise<LyricsResult | null> {
+  const dur = Math.round(track.duration || decodedDuration || 0);
   let p = lyricsCache.get(track.id);
+  const prevDur = lyricsCacheDur.get(track.id) ?? 0;
+  // If the first lookup ran without a duration (e.g. Search/Radio row with duration=0)
+  // and the audio deck has since decoded the real runtime, re-query once with the real duration.
+  if (p && prevDur === 0 && dur > 0) {
+    lyricsCache.delete(track.id);
+    p = undefined;
+  }
   if (!p) {
     if (!window.ritmo) return Promise.resolve(null);
+    lyricsCacheDur.set(track.id, dur);
     p = window.ritmo
       .getLyrics({
         id: track.id,
         title: track.title,
         artist: track.artist,
         album: track.album,
-        duration: track.duration || undefined,
+        duration: dur || undefined,
       })
       .then((res) => {
         if (!res && lyricsCache.get(track.id) === p) {
           lyricsCache.delete(track.id);
+          lyricsCacheDur.delete(track.id);
         }
         return res ?? null;
       })
       .catch(() => {
         if (lyricsCache.get(track.id) === p) {
           lyricsCache.delete(track.id);
+          lyricsCacheDur.delete(track.id);
         }
         return null;
       });
     lyricsCache.set(track.id, p);
     if (lyricsCache.size > 24) {
       const oldest = lyricsCache.keys().next().value;
-      if (oldest) lyricsCache.delete(oldest);
+      if (oldest) {
+        lyricsCache.delete(oldest);
+        lyricsCacheDur.delete(oldest);
+      }
     }
   }
   return p;
@@ -63,10 +78,13 @@ export function prefetchLyrics(track: Track | null): void {
 
 export function LyricsCenter() {
   const track = usePlayer((s) => s.queue[s.index] ?? null);
+  const decodedDuration = usePlayer((s) => (s.duration > 0 ? Math.round(s.duration) : 0));
   const close = () => useUI.setState({ lyricsCenter: false });
 
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const effectiveDuration = track?.duration ? Math.round(track.duration) : decodedDuration;
 
   useEffect(() => {
     if (!track?.id) {
@@ -77,7 +95,7 @@ export function LyricsCenter() {
     let cancelled = false;
     setLyrics(null);
     setLoading(true);
-    void requestLyrics(track).then((r) => {
+    void requestLyrics(track, effectiveDuration).then((r) => {
       if (!cancelled) {
         setLyrics(r ?? null);
         setLoading(false);
@@ -86,7 +104,7 @@ export function LyricsCenter() {
     return () => {
       cancelled = true;
     };
-  }, [track?.id]);
+  }, [track?.id, effectiveDuration]);
 
   // The listener's own timing: this song's nudge and this device's setting.
   const offset = useLyricsOffset(track?.id);

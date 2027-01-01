@@ -470,6 +470,8 @@ export interface LyricsResult {
   /** time-synced lines when available (Spotify-style highlighting) */
   synced: SyncedLyricLine[] | null;
   plain: string | null;
+  /** newline-aligned romanized lines for plain Kanji/Hanzi lyrics (from backend) */
+  plainRoman?: string | null;
   /** which provider answered */
   source?: string;
   /** true when the synced lines carry per-word timings */

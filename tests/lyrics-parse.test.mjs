@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseTtml, pickLrcRedRow } from "../.test-build/lyrics.mjs";
+import { parseEnhancedLrc, parseGtxRomanization, parseLrc, parseTtml, pickLrcRedRow } from "../.test-build/lyrics.mjs";
 
 // Apple Music shape: syllable spans, a background-vocal wrapper with no timing
 // of its own, an inline translation, and a line that is only background vocals.
@@ -143,4 +143,42 @@ test("TTML times in seconds, milliseconds and clock forms all read", () => {
   ].join("");
   const times = Object.fromEntries(parseTtml(doc).map((l) => [l.text, l.time]));
   assert.deepEqual(times, { one: 12.5, two: 0.8, three: 159, four: 63.188 });
+});
+
+test("parseLrc honors [offset:±ms] headers and expands multi-timestamp chorus lines", () => {
+  const lrc = [
+    "[offset:500]",
+    "[00:10.00]Verse one",
+    "[00:30.00][01:30.50]Repeated chorus",
+  ].join("\n");
+  const lines = parseLrc(lrc);
+  assert.deepEqual(
+    lines.map((l) => [l.time, l.text]),
+    [
+      [9.5, "Verse one"],
+      [29.5, "Repeated chorus"],
+      [90, "Repeated chorus"],
+    ]
+  );
+
+  const neg = parseLrc("[offset:-1000]\n[00:05.00]Delayed line");
+  assert.deepEqual(neg.map((l) => [l.time, l.text]), [[6, "Delayed line"]]);
+});
+
+test("parseEnhancedLrc applies [offset:±ms] to both line and word timings", () => {
+  const elrc = "[offset:500]\n[00:10.00]<00:10.00>Hel <00:10.50>lo";
+  const [line] = parseEnhancedLrc(elrc);
+  assert.equal(line.time, 9.5);
+  assert.deepEqual(line.words.map((w) => [w.text, w.start]), [["Hel", 9.5], ["lo", 10]]);
+});
+
+test("parseGtxRomanization extracts transliteration from dt=rm payload", () => {
+  const payload = JSON.stringify([
+    [
+      ["Tokyo night\nStars shine", "東京の夜\n星が光る", null, null, 1],
+      [null, null, null, "Tōkyō no yoru\nHoshi ga hikaru"],
+    ],
+  ]);
+  assert.equal(parseGtxRomanization(payload), "Tōkyō no yoru\nHoshi ga hikaru");
+  assert.equal(parseGtxRomanization("not json"), null);
 });
