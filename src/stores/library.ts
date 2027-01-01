@@ -165,6 +165,18 @@ function withChanges(
   set({ ...next, deletionSync: recordDeletionChanges(get(), next, changes) });
 }
 
+const likedIdSets = new WeakMap<readonly Track[], Set<string>>();
+
+/** O(1) liked-song membership check backed by a WeakMap keyed on the immutable `liked` array. */
+export function isTrackLiked(liked: readonly Track[], id: string): boolean {
+  let set = likedIdSets.get(liked);
+  if (!set) {
+    set = new Set(liked.map((t) => t.id));
+    likedIdSets.set(liked, set);
+  }
+  return set.has(id);
+}
+
 export const useLibrary = create<LibraryState>()(
   persist(
     (set, get) => ({
@@ -188,7 +200,7 @@ export const useLibrary = create<LibraryState>()(
       },
 
       isLiked(id) {
-        return get().liked.some((t) => t.id === id);
+        return isTrackLiked(get().liked, id);
       },
 
       toggleLike(track) {

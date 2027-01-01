@@ -52,7 +52,7 @@ import {
 } from "./SpotifyIcons";
 import { SeekBar, VolumeControl } from "./Controls";
 import { peekArtistMeta, resolveArtistMeta } from "../stores/artistMeta";
-import { useLibrary } from "../stores/library";
+import { isTrackLiked, useLibrary } from "../stores/library";
 import { canSmartShuffleContext, usePlayer, shownTrack } from "../stores/player";
 import { useSmartShuffleInfo } from "../lib/smartShuffle";
 import { useSettings } from "../stores/settings";
@@ -231,11 +231,9 @@ export function PlayerBar({
   const buffering = usePlayer((s) => s.buffering);
   const shuffle = usePlayer((s) => s.shuffle);
   const smartShuffle = usePlayer((s) => s.smartShuffle);
-  const playingFrom = usePlayer((s) => s.playingFrom);
-  const queue = usePlayer((s) => s.queue);
   const smartShuffleEnabled = useSettings((s) => s.smartShuffleEnabled);
   const smartLoading = useSmartShuffleInfo((s) => s.loading);
-  const smartEligible = smartShuffleEnabled && canSmartShuffleContext(playingFrom, queue);
+  const smartEligible = usePlayer((s) => smartShuffleEnabled && canSmartShuffleContext(s.playingFrom, s.queue));
   const repeat = usePlayer((s) => s.repeat);
   const toggle = usePlayer((s) => s.toggle);
   const next = usePlayer((s) => s.next);
@@ -245,7 +243,7 @@ export function PlayerBar({
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
 
-  const liked = useLibrary((s) => (track ? s.liked.some((t) => t.id === track.id) : false));
+  const liked = useLibrary((s) => (track ? isTrackLiked(s.liked, track.id) : false));
   const hideVolumeBar = useSettings((s) => s.hideVolumeBar);
   const coverDrag = useDrag({ track: track ?? { id: "", title: "", artist: "", duration: 0, thumb: "" } });
 

@@ -1,6 +1,6 @@
 import type { HTMLAttributes, ReactNode, Ref } from "react";
 import { Heart, MoreHorizontal, Pause, Play, X } from "lucide-react";
-import { useLibrary } from "../../stores/library";
+import { isTrackLiked, useLibrary } from "../../stores/library";
 import { usePlayer } from "../../stores/player";
 import { useUI } from "../../stores/ui";
 import { toggleLikeSong } from "../../lib/devicePlaylists";
@@ -93,7 +93,7 @@ export function TrackRow({
   rowRef,
   className = "",
 }: TrackRowProps) {
-  const liked = useLibrary((s) => (showLike ? s.liked.some((t) => t.id === track.id) : false));
+  const liked = useLibrary((s) => (showLike ? isTrackLiked(s.liked, track.id) : false));
   const navigate = useUI((s) => s.navigate);
 
   const isCompact = density === "compact" || density === "room";

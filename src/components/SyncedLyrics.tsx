@@ -378,6 +378,10 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
     () => lines.map((line, i) => ({ lead: leadVoice(line, lines[i + 1]?.time), backing: line.bg ? backingVoice(line) : null })),
     [lines],
   );
+  const romans = useMemo(
+    () => (romanOn ? lines.map((line) => resolveRomanization(line.text, line.roman)) : null),
+    [lines, romanOn],
+  );
 
   const [live, setLive] = useState<LiveRows>(() => liveAt(lines, (position - offset) * 1000));
   const liveRef = useRef(live);
@@ -743,7 +747,7 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
               );
             }
             const { lead, backing } = voices[i];
-            const roman = romanOn ? resolveRomanization(line.text, line.roman) : null;
+            const roman = romans ? romans[i] : null;
             const bgText = line.bg ? bareBacking(line.bg.text) : "";
             return (
               <button

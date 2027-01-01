@@ -38,8 +38,6 @@ export function DownloadBadge({ id }: { id: string }) {
 interface TrackListRowProps {
   track: Track;
   index: number;
-  isCurrent: boolean;
-  isPlaying: boolean;
   onPlay: (index: number) => void;
   menuFor: (track: Track) => MenuItem[];
   showAlbum: boolean;
@@ -47,8 +45,11 @@ interface TrackListRowProps {
   onHover: (row: HTMLElement, thumb: string) => void;
 }
 
-function TrackListRow({ track, index, isCurrent, isPlaying, onPlay, menuFor, showAlbum, onHover }: TrackListRowProps) {
+function TrackListRow({ track, index, onPlay, menuFor, showAlbum, onHover }: TrackListRowProps) {
   const openContextMenu = useUI((s) => s.openContextMenu);
+  // Narrow per-row selectors so play/pause and track changes don't re-render the whole list.
+  const isCurrent = usePlayer((s) => s.queue[s.index]?.id === track.id);
+  const isPlaying = usePlayer((s) => s.playing && s.queue[s.index]?.id === track.id);
   const drag = useDrag({ track });
   const tint = tintHoverHandlers(track.thumb);
 
@@ -95,8 +96,6 @@ export function TrackList({
   emptyLabel,
   emptyTitle = "Nothing here yet",
 }: TrackListProps) {
-  const currentId = usePlayer((s) => s.queue[s.index]?.id ?? null);
-  const playing = usePlayer((s) => s.playing);
   const playQueue = usePlayer((s) => s.playQueue);
   const play = onPlay ?? ((i: number) => playQueue(tracks, i, from));
   const rowLight = useRowLight();
@@ -124,8 +123,6 @@ export function TrackList({
             <TrackListRow
               track={track}
               index={i}
-              isCurrent={track.id === currentId}
-              isPlaying={playing}
               onPlay={play}
               menuFor={menuFor}
               showAlbum={showAlbum}

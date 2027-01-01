@@ -43,7 +43,7 @@ import { LyricsView } from "./SyncedLyrics";
 import { LyricsTiming } from "./LyricsTiming";
 import { requestLyrics } from "./LyricsCenter";
 import { usePlayer, shownTrack } from "../stores/player";
-import { useLibrary } from "../stores/library";
+import { isTrackLiked, useLibrary } from "../stores/library";
 import { toggleLikeSong } from "../lib/devicePlaylists";
 import { useSettings } from "../stores/settings";
 import { hasBlockingOverlay, useUI } from "../stores/ui";
@@ -453,7 +453,7 @@ export function NowPlaying() {
   const shown = usePlayer(shownTrack);
   const playing = usePlayer((s) => s.playing);
 
-  const liked = useLibrary((s) => (shown ? s.liked.some((t) => t.id === shown.id) : false));
+  const liked = useLibrary((s) => (shown ? isTrackLiked(s.liked, shown.id) : false));
 
   // Appearance switches that shape this view: full-bleed art strengthens the
   // room's artwork presence (the atmosphere is always artwork-driven now),

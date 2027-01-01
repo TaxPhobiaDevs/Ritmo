@@ -132,6 +132,7 @@ export function useRowLight(): {
   const paint = useRef<(thumb: string, instant?: boolean) => void>(() => {});
   const lastHeight = useRef(0);
   const pointer = useRef<{ x: number; y: number; inside: boolean }>({ x: 0, y: 0, inside: false });
+  const detachRef = useRef<(() => void) | null>(null);
 
   const placeOn = (row: HTMLElement, thumb: string | null | undefined, snap: boolean): void => {
     const el = ref.current;
@@ -160,18 +161,18 @@ export function useRowLight(): {
     el.classList.toggle("is-on", !!thumb);
   };
 
-  const hover = (row: HTMLElement, thumb: string | null | undefined): void => {
-    pointer.current.inside = true;
-    placeOn(row, thumb, false);
-  };
-
   const leave = (): void => {
     pointer.current.inside = false;
+    detachRef.current?.();
+    detachRef.current = null;
     paint.current("");
     ref.current?.classList.remove("is-on");
   };
 
-  useEffect(() => {
+  // Attach global pointer/scroll tracking only while the pointer is actively over this list,
+  // avoiding idle window listeners across mounted views when not hovering.
+  const ensureTracking = (): void => {
+    if (detachRef.current) return;
     let scrollFrame = 0;
     const onPointerMove = (e: PointerEvent): void => {
       pointer.current.x = e.clientX;
@@ -196,10 +197,23 @@ export function useRowLight(): {
     };
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => {
+    detachRef.current = () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("scroll", onScroll, { capture: true });
       if (scrollFrame) cancelAnimationFrame(scrollFrame);
+    };
+  };
+
+  const hover = (row: HTMLElement, thumb: string | null | undefined): void => {
+    pointer.current.inside = true;
+    ensureTracking();
+    placeOn(row, thumb, false);
+  };
+
+  useEffect(() => {
+    return () => {
+      detachRef.current?.();
+      detachRef.current = null;
     };
   }, []);
 

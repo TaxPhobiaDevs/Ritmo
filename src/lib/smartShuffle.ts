@@ -649,6 +649,18 @@ export function initSmartShuffle(): void {
   }
 
   usePlayer.subscribe((s, prev) => {
+    // Fast path: ignore 4Hz position / buffered / duration ticks when playback context & queue are unchanged.
+    if (
+      s.queue === prev.queue &&
+      s.index === prev.index &&
+      s.shuffle === prev.shuffle &&
+      s.smartShuffle === prev.smartShuffle &&
+      s.playingFrom === prev.playingFrom &&
+      s.contextId === prev.contextId
+    ) {
+      return;
+    }
+
     // Track implicit feedback on Smart Shuffle tracks (Spotify's 30s skip rule).
     const prevTrack = prev.queue[prev.index];
     const curTrack = s.queue[s.index];

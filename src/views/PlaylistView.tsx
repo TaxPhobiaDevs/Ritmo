@@ -568,11 +568,10 @@ function PlaylistTrackRow({
 }) {
   const playQueue = usePlayer((s) => s.playQueue);
   const openContextMenu = useUI((s) => s.openContextMenu);
-  const currentId = usePlayer((s) => s.queue[s.index]?.id ?? null);
-  const playing = usePlayer((s) => s.playing);
-  const liked = useLibrary((s) => s.liked.some((t) => t.id === track.id));
+  // Per-row boolean selectors so play/pause and track changes re-render only the 1-2 affected rows.
+  const isCurrent = usePlayer((s) => s.queue[s.index]?.id === track.id);
+  const isPlaying = usePlayer((s) => s.playing && s.queue[s.index]?.id === track.id);
   const drag = useDrag({ track, fromPlaylist: playlist.id });
-  const isCurrent = currentId === track.id;
 
   const openMenu = (x: number, y: number): void => {
     openContextMenu(x, y, playlistMenuItems(playlist, track));
@@ -583,7 +582,7 @@ function PlaylistTrackRow({
       track={track}
       index={index}
       isCurrent={isCurrent}
-      isPlaying={playing}
+      isPlaying={isPlaying}
       lit
       onPlay={() => playQueue(queue, index, playlist.id)}
       onMenu={openMenu}
