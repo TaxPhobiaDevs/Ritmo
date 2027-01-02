@@ -58,8 +58,12 @@ const seed = () => {
   usePlayer.setState({ queue: [], index: 0, playing: false, playingFrom: null });
 };
 
-async function mount() {
+async function mount(opts = {}) {
   const dom = new JSDOM("<div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
+  if (opts.width) {
+    Object.defineProperty(dom.window, "innerWidth", { value: opts.width, configurable: true });
+    Object.defineProperty(dom.window, "innerHeight", { value: 844, configurable: true });
+  }
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,6 +89,7 @@ test("Your Library shows your collections, your folders, and the playlists not i
   try {
     const collections = h.section("Collections");
     assert.match(collections, /Liked Songs/);
+    assert.match(collections, /My Space/);
     assert.match(collections, /Downloads/);
     assert.match(collections, /Local Music/);
     assert.match(h.section("Folders"), /Road trip/);
@@ -92,6 +97,41 @@ test("Your Library shows your collections, your folders, and the playlists not i
     assert.doesNotMatch(h.section("Playlists"), /Morning/, "a filed playlist lives in its folder");
   } finally {
     await h.close();
+  }
+});
+
+test("My Space opens from Collections, shows default or imported playlist count, and pins/unpins like other collections", async () => {
+  seed();
+  const h = await mount();
+  try {
+    const collections = h.section("Collections");
+    assert.match(collections, /My Space.*Pinned · Spotify and Apple Music/);
+
+    await h.click("Open My Space");
+    assert.deepEqual(useUI.getState().view, { name: "space" });
+
+    await h.click("Options for My Space");
+    const unpin = useUI.getState().contextMenu.items.find((i) => /unpin/i.test(i.label ?? ""));
+    assert.equal(unpin?.label, "Unpin");
+    await act(async () => unpin.action());
+    assert.equal(useLibrary.getState().pinnedSingles.spotify, false);
+    assert.doesNotMatch(h.section("Collections"), /My Space.*Pinned · /);
+  } finally {
+    await h.close();
+  }
+
+  seed();
+  useLibrary.setState({
+    playlists: [
+      { id: "p1", name: "Morning", tracks: [song("a")], createdAt: 1, from: { app: "spotify" } },
+      { id: "p2", name: "Gym", tracks: [song("b")], createdAt: 2 },
+    ],
+  });
+  const h2 = await mount();
+  try {
+    assert.match(h2.section("Collections"), /My Space.*Pinned · 1 playlist/);
+  } finally {
+    await h2.close();
   }
 });
 
@@ -147,6 +187,20 @@ test("an empty library says how to start", async () => {
   const h = await mount();
   try {
     assert.match(document.body.textContent, /No playlists yet/);
+  } finally {
+    await h.close();
+  }
+});
+
+test("on a compact mobile viewport, My Space opens from Collections and hero actions wrap", async () => {
+  seed();
+  const h = await mount({ width: 390 });
+  try {
+    assert.ok(document.documentElement.classList.contains("vp-compact"), "should render in compact mobile viewport");
+    const heroActions = document.querySelector(".collection-hero-text > div:last-child");
+    assert.ok(heroActions?.className.includes("flex-wrap"), "CollectionHero actions should wrap on narrow mobile screens");
+    await h.click("Open My Space");
+    assert.deepEqual(useUI.getState().view, { name: "space" });
   } finally {
     await h.close();
   }

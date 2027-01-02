@@ -145,7 +145,7 @@ export function CollectionHero({
           {title}
         </h1>
         <div className="mt-3 text-[14.5px] text-white/75">{facts}</div>
-        <div className="mt-6 flex items-center gap-2.5">{children}</div>
+        <div className="mt-6 flex flex-wrap items-center gap-2.5">{children}</div>
       </div>
     </header>
   );

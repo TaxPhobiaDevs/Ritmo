@@ -1,12 +1,12 @@
 /**
- * Your Library: a wall of everything you keep; then your collections (Liked Songs, Downloads, Local
- * Music, pinned first), your folders and the playlists not filed in one, each a stack of its covers
+ * Your Library: a wall of everything you keep; then your collections (Liked Songs, My Space, Downloads,
+ * Local Music, pinned first), your folders and the playlists not filed in one, each a stack of its covers
  * that opens, plays and carries its own options. A playlist or album dropped on a folder is filed or
  * imported into it; a song dropped on a playlist is added. Liked Songs and Downloads are pages of their
  * own, and the library's old routes for them (?liked, ?downloaded) open those pages.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { Download, Folder, FolderOpen, Heart, Library, ListMusic, Pin, PinOff } from "lucide-react";
+import { Download, Folder, FolderOpen, Heart, Library, ListMusic, Orbit, Pin, PinOff } from "lucide-react";
 import { CollectionHero } from "../components/CollectionHero";
 import { CoverStack } from "../components/CoverStack";
 import { CreateMenu } from "../components/CreateMenu";
@@ -23,7 +23,7 @@ import type { LocalTrack } from "../shared/api";
 import type { Track } from "../types";
 import { LikedView } from "./LikedView";
 import { DownloadsView } from "./DownloadsView";
-import { DOWNLOADS_COVER, LIKED_COVER, LOCAL_COVER } from "../lib/libraryCovers";
+import { DOWNLOADS_COVER, LIKED_COVER, LOCAL_COVER, SPACE_COVER } from "../lib/libraryCovers";
 
 type LibTab = "playlists" | "liked" | "downloaded";
 
@@ -128,6 +128,7 @@ export function LibraryView() {
   const saved: Track[] = Object.values(downloads)
     .filter((d) => d.status === "done")
     .map((d) => d.track);
+  const brought = playlists.filter((p) => p.from);
   const unfiled = playlists.filter((p) => !p.folderId);
   const pinnedFirst = [...unfiled.filter((p) => p.pinned), ...unfiled.filter((p) => !p.pinned)];
   const play = (tracks: Track[], from: string) => (): void => usePlayer.getState().playQueue(tracks, 0, from);
@@ -168,6 +169,13 @@ export function LibraryView() {
       fallback: Heart,
       onOpen: () => navigate({ name: "library", param: "liked" }),
       onPlay: liked.length ? play(liked, "__liked__") : undefined,
+    }),
+    collection("spotify", {
+      covers: [SPACE_COVER, ...brought.flatMap((p) => coversOf(p).slice(0, 4))],
+      title: "My Space",
+      subtitle: brought.length ? plural(brought.length, "playlist", "playlists") : "Spotify and Apple Music",
+      fallback: Orbit,
+      onOpen: () => navigate({ name: "space" }),
     }),
     collection("downloads", {
       covers: [DOWNLOADS_COVER, ...saved.map((t) => t.thumb)],
