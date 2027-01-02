@@ -152,13 +152,14 @@ mod imp {
         playing_emitted: bool,
         ended: bool,
         pending_seek: Option<f64>,
+        seeking_since: Option<Instant>,
         last_position: f64,
         last_duration: f64,
         last_tick_emit: Instant,
     }
 
     impl DeckPipeline {
-        fn new(id: u8, eq_cfg: &EqSettings, sink_device: &str) -> Result<Self, String> {
+        fn new(id: u8, eq_cfg: &EqSettings, sink_device: &str, use_fakesink: bool) -> Result<Self, String> {
             ensure_gst_init()?;
 
             let playbin = gst::ElementFactory::make("playbin3")
@@ -173,16 +174,26 @@ mod imp {
 
             // Decode audio only — never allocate video or subtitle pipelines.
             playbin.set_property_from_str("flags", "audio");
-            // Keep network buffering well within stream_proxy's first 256 KB chunk so tracks
-            // start on the very first chunk instead of waiting for GStreamer's 2 MB default.
+            // Keep enough network buffer headroom to absorb upstream chunk jitter without
+            // triggering repeated Buffering pauses, while staying well under the 2 MB default.
             if playbin.has_property("buffer-size") {
-                playbin.set_property("buffer-size", 96 * 1024_i32);
+                playbin.set_property("buffer-size", 512 * 1024_i32);
             }
             if playbin.has_property("buffer-duration") {
-                playbin.set_property("buffer-duration", 350_000_000_i64);
+                playbin.set_property("buffer-duration", 2_000_000_000_i64);
             }
 
-            let filter_bin = gst::Bin::with_name(&format!("ritmo-filter-{id}"));
+            // Keep scaletempo in audio-filter (upstream of playsink's 1000 ms aqueue so rate
+            // seeks work properly), and place EQ + volume inside audio-sink (downstream of
+            // playsink's aqueue, right in front of pulsesink) so volume, mute, crossfade, and
+            // EQ adjustments reach the speakers in ~40-50 ms instead of ~1060 ms.
+            let scaletempo = gst::ElementFactory::make("scaletempo").build().ok();
+            let has_scaletempo = scaletempo.is_some();
+            if let Some(ref tempo) = scaletempo {
+                playbin.set_property("audio-filter", tempo);
+            }
+
+            let sink_bin = gst::Bin::with_name(&format!("ritmo-sink-{id}"));
             let conv_in = gst::ElementFactory::make("audioconvert")
                 .build()
                 .map_err(|e| format!("audioconvert missing: {e}"))?;
@@ -220,11 +231,37 @@ mod imp {
             let deck_vol = gst::ElementFactory::make("volume")
                 .build()
                 .map_err(|e| format!("volume plugin missing: {e}"))?;
-            let scaletempo = gst::ElementFactory::make("scaletempo").build().ok();
-            let has_scaletempo = scaletempo.is_some();
             let conv_out = gst::ElementFactory::make("audioconvert")
                 .build()
                 .map_err(|e| format!("audioconvert missing: {e}"))?;
+
+            let sink = if use_fakesink {
+                gst::ElementFactory::make("fakesink").build().ok()
+            } else {
+                gst::ElementFactory::make("pulsesink")
+                    .build()
+                    .or_else(|_| gst::ElementFactory::make("autoaudiosink").build())
+                    .ok()
+            };
+            if let Some(ref sink_el) = sink {
+                if sink_el.has_property("client-name") {
+                    sink_el.set_property("client-name", "Ritmo");
+                }
+                // 50 ms / 12 ms (~2 PipeWire quanta) keeps output glitch-free while keeping
+                // live volume, mute, EQ, and track-start latency snappy.
+                if sink_el.has_property("buffer-time") {
+                    sink_el.set_property("buffer-time", 50_000_i64);
+                }
+                if sink_el.has_property("latency-time") {
+                    sink_el.set_property("latency-time", 12_000_i64);
+                }
+                if !sink_device.is_empty() && sink_el.has_property("device") {
+                    sink_el.set_property("device", sink_device);
+                }
+            }
+            let sink_el = sink
+                .clone()
+                .ok_or_else(|| "No GStreamer audio sink available".to_string())?;
 
             let mut chain: Vec<gst::Element> = vec![conv_in.clone(), caps_f32];
             if let Some(ref eq_el) = eq {
@@ -232,62 +269,30 @@ mod imp {
             }
             chain.push(eq_pregain.clone());
             chain.push(deck_vol.clone());
-            if let Some(tempo) = scaletempo {
-                chain.push(tempo);
-            }
             chain.push(conv_out.clone());
+            chain.push(sink_el);
 
             for el in &chain {
-                filter_bin
+                sink_bin
                     .add(el)
-                    .map_err(|e| format!("Failed adding element to filter bin: {e}"))?;
+                    .map_err(|e| format!("Failed adding element to sink bin: {e}"))?;
             }
             for pair in chain.windows(2) {
                 pair[0]
                     .link(&pair[1])
-                    .map_err(|e| format!("Failed linking filter chain: {e}"))?;
+                    .map_err(|e| format!("Failed linking sink chain: {e}"))?;
             }
 
             let sink_pad = conv_in
                 .static_pad("sink")
                 .ok_or_else(|| "audioconvert has no sink pad".to_string())?;
-            let src_pad = conv_out
-                .static_pad("src")
-                .ok_or_else(|| "audioconvert has no src pad".to_string())?;
             let ghost_sink = gst::GhostPad::with_target(&sink_pad)
                 .map_err(|e| format!("Ghost sink pad error: {e}"))?;
-            let ghost_src = gst::GhostPad::with_target(&src_pad)
-                .map_err(|e| format!("Ghost src pad error: {e}"))?;
-            filter_bin
+            sink_bin
                 .add_pad(&ghost_sink)
                 .map_err(|e| format!("Add ghost sink pad failed: {e}"))?;
-            filter_bin
-                .add_pad(&ghost_src)
-                .map_err(|e| format!("Add ghost src pad failed: {e}"))?;
 
-            playbin.set_property("audio-filter", &filter_bin);
-
-            let sink = gst::ElementFactory::make("pulsesink")
-                .build()
-                .or_else(|_| gst::ElementFactory::make("autoaudiosink").build())
-                .ok();
-            if let Some(ref sink_el) = sink {
-                if sink_el.has_property("client-name") {
-                    sink_el.set_property("client-name", "Ritmo");
-                }
-                // 60 ms / 15 ms keeps PipeWire glitch-free while shaving ~140 ms off pulsesink's
-                // 200 ms default prefill latency on every track start and seek.
-                if sink_el.has_property("buffer-time") {
-                    sink_el.set_property("buffer-time", 60_000_i64);
-                }
-                if sink_el.has_property("latency-time") {
-                    sink_el.set_property("latency-time", 15_000_i64);
-                }
-                if !sink_device.is_empty() && sink_el.has_property("device") {
-                    sink_el.set_property("device", sink_device);
-                }
-                playbin.set_property("audio-sink", sink_el);
-            }
+            playbin.set_property("audio-sink", &sink_bin);
 
             let mut deck = Self {
                 id,
@@ -308,6 +313,7 @@ mod imp {
                 playing_emitted: false,
                 ended: false,
                 pending_seek: None,
+                seeking_since: None,
                 last_position: 0.0,
                 last_duration: 0.0,
                 last_tick_emit: Instant::now(),
@@ -365,14 +371,9 @@ mod imp {
 
         fn load(&mut self, url: &str, autoplay: bool, start_position: Option<f64>) -> Result<(), String> {
             let validated = validate_deck_url(url)?;
-            // Transitioning to READY (rather than NULL) on track switches keeps pulsesink's
-            // PipeWire client warm instead of tearing down and reopening it on every song.
-            let reset_state = if self.uri.is_empty() {
-                gst::State::Null
-            } else {
-                gst::State::Ready
-            };
-            let _ = self.playbin.set_state(reset_state);
+            // Reset cleanly to NULL so playbin3 tears down any prior souphttpsrc/demuxer
+            // state and cannot leak stale EOS/Buffering/AsyncDone messages into the new track.
+            let _ = self.playbin.set_state(gst::State::Null);
             // Flush any stale bus messages from the previous track.
             if let Some(bus) = self.playbin.bus() {
                 while bus.pop().is_some() {}
@@ -386,6 +387,7 @@ mod imp {
             self.playing_emitted = false;
             self.ended = false;
             self.pending_seek = seek_pos;
+            self.seeking_since = None;
             self.rate_applied = (self.rate - 1.0).abs() < 0.001;
             self.last_position = seek_pos.unwrap_or(0.0);
             self.last_duration = 0.0;
@@ -417,6 +419,7 @@ mod imp {
             self.playing_emitted = false;
             self.ended = false;
             self.pending_seek = None;
+            self.seeking_since = None;
             self.last_position = 0.0;
             self.last_duration = 0.0;
         }
@@ -469,6 +472,7 @@ mod imp {
                 self.rate_applied = true;
                 self.last_position = clamped;
                 self.ended = false;
+                self.seeking_since = Some(Instant::now());
             }
             ok
         }
@@ -537,6 +541,8 @@ mod imp {
 
     pub struct LinuxAudioManager {
         inner: Arc<Mutex<Inner>>,
+        // Dedicated fast-path volume handles so live slider drags never block on playbin load/seek.
+        fast_vol: [Mutex<(f64, Option<gst::Element>)>; 2],
         stop: Arc<AtomicBool>,
         worker: Mutex<Option<JoinHandle<()>>>,
         app: AppHandle,
@@ -552,6 +558,7 @@ mod imp {
             let stop = Arc::new(AtomicBool::new(false));
             let mgr = Arc::new(Self {
                 inner,
+                fast_vol: [Mutex::new((1.0, None)), Mutex::new((1.0, None))],
                 stop,
                 worker: Mutex::new(None),
                 app,
@@ -589,13 +596,18 @@ mod imp {
                                         match msg.view() {
                                             MessageView::AsyncDone(_) => {
                                                 deck.prerolled = true;
+                                                deck.seeking_since = None;
                                                 if let Some(dur) = deck.query_duration_sec() {
                                                     if dur > 0.0 {
                                                         deck.last_duration = dur;
                                                     }
                                                 }
                                                 if let Some(target) = deck.pending_seek.take() {
-                                                    let _ = deck.apply_seek_now(target);
+                                                    if !deck.apply_seek_now(target) {
+                                                        // Keep pending_seek so we don't silently restart from 0:00
+                                                        // if the demuxer isn't seekable yet on the first AsyncDone.
+                                                        deck.pending_seek = Some(target);
+                                                    }
                                                 } else if !deck.rate_applied && deck.has_scaletempo {
                                                     let pos = deck
                                                         .query_position_sec()
@@ -696,6 +708,11 @@ mod imp {
                                                 if let Some(dur) = deck.query_duration_sec() {
                                                     if dur > 0.0 {
                                                         deck.last_duration = dur;
+                                                        if deck.prerolled {
+                                                            if let Some(target) = deck.pending_seek.take() {
+                                                                let _ = deck.apply_seek_now(target);
+                                                            }
+                                                        }
                                                         time_events.push(LinuxAudioTimePayload {
                                                             deck: deck.id,
                                                             current_time: deck
@@ -732,10 +749,19 @@ mod imp {
                                             }
                                             MessageView::Error(err) => {
                                                 let msg_str = err.error().to_string();
+                                                let dbg_str = err.debug().map(|d| d.to_string()).unwrap_or_default();
+                                                let src_name = err
+                                                    .src()
+                                                    .map(|s| s.name().to_string())
+                                                    .unwrap_or_else(|| "unknown".to_string());
                                                 linux_log::log_line(
                                                     "linux-audio",
-                                                    &format!("deck {} error: {}", deck.id, msg_str),
+                                                    &format!(
+                                                        "deck {} error ({}): {} [{}]",
+                                                        deck.id, src_name, msg_str, dbg_str
+                                                    ),
                                                 );
+                                                deck.uri.clear();
                                                 deck.want_playing = false;
                                                 deck.playing_emitted = false;
                                                 let _ = deck.playbin.set_state(gst::State::Null);
@@ -751,10 +777,19 @@ mod imp {
                                 }
 
                                 // Periodic 10 Hz clock sync while playing (feeds smooth lyrics clock + progress bar).
+                                // Suppress briefly while a FLUSH seek is still settling so the bar never
+                                // flickers back to the pre-seek timestamp for one frame.
+                                let seek_settling = deck
+                                    .seeking_since
+                                    .is_some_and(|t| t.elapsed() < Duration::from_millis(350));
+                                if !seek_settling {
+                                    deck.seeking_since = None;
+                                }
                                 if deck.want_playing
                                     && deck.prerolled
                                     && !deck.buffering
                                     && !deck.ended
+                                    && !seek_settling
                                     && deck.last_tick_emit.elapsed() >= Duration::from_millis(100)
                                 {
                                     if let Some(dur) = deck.query_duration_sec() {
@@ -797,12 +832,17 @@ mod imp {
         }
 
         fn ensure_deck<'a>(
+            &self,
             guard: &'a mut Inner,
             deck: u8,
         ) -> Result<&'a mut DeckPipeline, String> {
             let idx = if deck == 1 { 1 } else { 0 };
             if guard.decks[idx].is_none() {
-                let d = DeckPipeline::new(idx as u8, &guard.eq, &guard.sink_device)?;
+                let mut d = DeckPipeline::new(idx as u8, &guard.eq, &guard.sink_device, false)?;
+                if let Ok(mut fv) = self.fast_vol[idx].lock() {
+                    d.set_volume(fv.0);
+                    fv.1 = Some(d.deck_vol.clone());
+                }
                 guard.decks[idx] = Some(d);
             }
             Ok(guard.decks[idx].as_mut().expect("deck initialized"))
@@ -816,12 +856,12 @@ mod imp {
             start_position: Option<f64>,
         ) -> Result<(), String> {
             let mut guard = self.inner.lock().map_err(|_| "Audio lock poisoned".to_string())?;
-            Self::ensure_deck(&mut guard, deck)?.load(url, autoplay, start_position)
+            self.ensure_deck(&mut guard, deck)?.load(url, autoplay, start_position)
         }
 
         pub fn play(&self, deck: u8) -> Result<(), String> {
             let mut guard = self.inner.lock().map_err(|_| "Audio lock poisoned".to_string())?;
-            Self::ensure_deck(&mut guard, deck)?.play()
+            self.ensure_deck(&mut guard, deck)?.play()
         }
 
         pub fn pause(&self, deck: u8) -> Result<(), String> {
@@ -843,14 +883,24 @@ mod imp {
         }
 
         pub fn set_volume(&self, deck: u8, volume: f64) -> Result<(), String> {
-            let mut guard = self.inner.lock().map_err(|_| "Audio lock poisoned".to_string())?;
-            Self::ensure_deck(&mut guard, deck)?.set_volume(volume);
+            let idx = if deck == 1 { 1 } else { 0 };
+            let clamped = if volume.is_finite() {
+                volume.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if let Ok(mut fv) = self.fast_vol[idx].lock() {
+                fv.0 = clamped;
+                if let Some(ref vol_el) = fv.1 {
+                    vol_el.set_property("volume", clamped);
+                }
+            }
             Ok(())
         }
 
         pub fn set_rate(&self, deck: u8, rate: f64) -> Result<(), String> {
             let mut guard = self.inner.lock().map_err(|_| "Audio lock poisoned".to_string())?;
-            Self::ensure_deck(&mut guard, deck)?.set_rate(rate);
+            self.ensure_deck(&mut guard, deck)?.set_rate(rate);
             Ok(())
         }
 
@@ -926,6 +976,11 @@ mod imp {
 
         pub fn shutdown(&self) {
             self.stop.store(true, Ordering::SeqCst);
+            for slot in &self.fast_vol {
+                if let Ok(mut fv) = slot.lock() {
+                    fv.1 = None;
+                }
+            }
             if let Ok(mut guard) = self.inner.lock() {
                 for slot in guard.decks.iter_mut() {
                     if let Some(d) = slot.take() {
@@ -1084,11 +1139,7 @@ mod imp {
             auto_headroom: true,
             headroom_db: 6.0,
         };
-        let mut deck = DeckPipeline::new(0, &eq_cfg, "")?;
-        // Route to fakesink in unit tests so CI containers without PipeWire still pass.
-        if let Ok(fake) = gst::ElementFactory::make("fakesink").build() {
-            deck.playbin.set_property("audio-sink", &fake);
-        }
+        let mut deck = DeckPipeline::new(0, &eq_cfg, "", true)?;
         deck.set_volume(0.5);
         deck.load(wav_uri, false, None)?;
         let (res, _, _) = deck.playbin.state(gst::ClockTime::from_seconds(5));

@@ -1184,17 +1184,20 @@ export async function enrichDurations(ids: string[]): Promise<Record<string, num
    audio-format.ts — pure logic, unit-tested in tests/format-pick.test.mjs. */
 
 /**
- * Validate that a URL actually streams: request an open range and read the
- * first chunk. SABR-gated URLs answer tiny ranges with 206 but 403 real
- * streaming requests, so this catches them.
+ * Validate that a URL actually streams: request a 1 KB range past the 1 MB
+ * SABR free-preview window (when content length allows) and read the first
+ * chunk. SABR-gated clients like ANDROID_VR answer tiny/early ranges (<1 MB)
+ * with 206 but 403 once playback passes ~1 MB, so probing at 1 MB catches
+ * them up front while still transferring only 1 KB.
  */
-async function probeUrl(url: string): Promise<boolean> {
+async function probeUrl(url: string, clen?: number): Promise<boolean> {
   try {
     // Only the first chunk is read; a hung connection must not pin this
     // track's resolution (and everything waiting on it) for minutes.
     // The mobile apps' fetch hands a response over whole: firstChunk keeps it from downloading the song.
+    const range = clen && clen > 1_100_000 ? "bytes=1048576-1049599" : "bytes=0-1023";
     const init: RequestInit & { firstChunk: boolean } = {
-      headers: { "User-Agent": UA, Range: "bytes=0-1023" },
+      headers: { "User-Agent": UA, Range: range },
       signal: AbortSignal.timeout(6_000),
       firstChunk: true,
     };
@@ -1320,7 +1323,7 @@ export function resolveStream(
           // (e.g. SABR-gated) moves us to the next client instead of failing
           // at the media element. A client that just proved itself skips the check, which
           // costs every song a round trip: the proxy re-resolves (`refresh`) if it's refused.
-          if (idx !== provenClientIdx && !(await probeUrl(picked.url))) throw new Error(`stream rejected for client ${client}`);
+          if (idx !== provenClientIdx && !(await probeUrl(picked.url, picked.clen))) throw new Error(`stream rejected for client ${client}`);
           preferredClientIdx = idx;
           provenClientIdx = idx;
           const value: ResolvedStream = {

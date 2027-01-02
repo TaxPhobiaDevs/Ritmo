@@ -3735,7 +3735,7 @@ dependencies = [
 
 [[package]]
 name = "ritmo"
-version = "2.3.1"
+version = "2.3.2"
 dependencies = [
  "aes-gcm",
  "arboard",

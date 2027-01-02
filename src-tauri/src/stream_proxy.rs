@@ -41,14 +41,14 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(20);
 const SERVED_MAX: usize = 500;
 const LOCAL_CHUNK_BYTES: usize = 64 * 1024;
 const STREAM_CHANNEL_CAPACITY: usize = 32;
-const TRACK_BUFFER_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const TRACK_BUFFER_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const TRACK_BUFFER_MAX_ENTRIES: usize = 2;
-/// Bounded Range sizes to avoid YouTube/googlevideo throttling on open-ended requests:
-/// first chunk is 256 KB for instant GStreamer pre-roll, subsequent chunks are 1 MB so a
-/// full 3-4 MB track finishes quickly without triggering IOS/VISIONOS chunk-size 403s or
-/// opening concurrent upstream connections.
+/// Bounded Range sizes to avoid YouTube/googlevideo throttling and chunk-size 403s:
+/// first chunk is 256 KB for instant GStreamer pre-roll, subsequent chunks are 512 KB
+/// (YouTube rejects 1 MB Range chunks with 403 on VISIONOS/IOS) so a full 3-4 MB track
+/// downloads cleanly in ~1.5 s without opening concurrent upstream connections.
 const INITIAL_RANGE_CHUNK_BYTES: u64 = 256 * 1024;
-const NEXT_RANGE_CHUNK_BYTES: u64 = 1024 * 1024;
+const NEXT_RANGE_CHUNK_BYTES: u64 = 512 * 1024;
 const PASSTHROUGH_HEADERS: [&str; 4] = ["content-type", "content-length", "content-range", "accept-ranges"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -750,35 +750,27 @@ async fn handle_request(
     let pre_identity = format!("{pre_itag}:{pre_clen}");
     let buf_key = format!("{uri_str}|{pre_identity}");
     if let Some(cached_buf) = inner.buffers.lock().await.get(&buf_key) {
-        let use_cached = if cached_buf.done.load(AtomicOrdering::Acquire) {
-            true
-        } else {
-            match parse_byte_range(range.as_deref(), cached_buf.total_len) {
-                ByteRange::Partial { start, .. } => {
-                    let downloaded = cached_buf.data.read().await.len() as u64;
-                    start <= downloaded.saturating_add(2 * NEXT_RANGE_CHUNK_BYTES)
-                }
-                _ => true,
-            }
-        };
-        if use_cached {
-            {
-                let mut served = inner.served.lock().await;
-                if is_mid_song_range(range.as_deref()) {
-                    if let Some(before) = served.get(&uri_str) {
-                        if before != &pre_identity {
-                            return Response::builder()
-                                .status(StatusCode::CONFLICT)
-                                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                                .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
-                                .unwrap();
-                        }
+        {
+            let mut served = inner.served.lock().await;
+            if is_mid_song_range(range.as_deref()) {
+                if let Some(before) = served.get(&uri_str) {
+                    if before != &pre_identity {
+                        #[cfg(all(target_os = "linux", not(test)))]
+                        crate::linux_log::log_line(
+                            "stream-proxy",
+                            &format!("409 conflict (cached) before={before} now={pre_identity}"),
+                        );
+                        return Response::builder()
+                            .status(StatusCode::CONFLICT)
+                            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+                            .unwrap();
                     }
                 }
-                served.insert(uri_str, pre_identity);
             }
-            return serve_track_buffer(cached_buf, range.as_deref(), head_only);
+            served.insert(uri_str, pre_identity);
         }
+        return serve_track_buffer(cached_buf, range.as_deref(), head_only);
     }
 
     // Use a bounded initial Range (0..256KB) for open-start requests on known-size tracks so
@@ -844,6 +836,17 @@ async fn handle_request(
         } else {
             StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY)
         };
+        #[cfg(all(target_os = "linux", not(test)))]
+        crate::linux_log::log_line(
+            "stream-proxy",
+            &format!(
+                "upstream {} -> {} range={:?} itag={:?}",
+                upstream.status().as_u16(),
+                code.as_u16(),
+                initial_upstream_range,
+                stream.itag
+            ),
+        );
         return text_response(code, "");
     }
 
@@ -862,6 +865,11 @@ async fn handle_request(
         if is_mid_song_range(range.as_deref()) {
             if let Some(before) = served.get(&uri_str) {
                 if before != &identity {
+                    #[cfg(all(target_os = "linux", not(test)))]
+                    crate::linux_log::log_line(
+                        "stream-proxy",
+                        &format!("409 conflict before={before} now={identity} range={:?}", range),
+                    );
                     return Response::builder()
                         .status(StatusCode::CONFLICT)
                         .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
@@ -973,6 +981,8 @@ async fn handle_request(
 
                     let next_end = (downloaded + NEXT_RANGE_CHUNK_BYTES - 1).min(total_len - 1);
                     let next_range = format!("bytes={downloaded}-{next_end}");
+                    let small_end = (downloaded + INITIAL_RANGE_CHUNK_BYTES - 1).min(total_len - 1);
+                    let small_range = format!("bytes={downloaded}-{small_end}");
                     let open_range = format!("bytes={downloaded}-");
                     let mut next_res = fetch_upstream(
                         &bg_client,
@@ -983,41 +993,63 @@ async fn handle_request(
                     )
                     .await;
                     if !matches!(&next_res, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
-                        // Fallback 1: try open-ended Range from the same URL (some IOS renditions reject bounded ranges).
-                        let open_try = fetch_upstream(
-                            &bg_client,
-                            &bg_url,
-                            Some(&open_range),
-                            bg_ua.as_deref(),
-                            false,
-                        )
-                        .await;
-                        if matches!(&open_try, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
-                            next_res = open_try;
-                        } else if !refreshed {
-                            // Fallback 2: re-resolve a fresh URL for the same rendition.
-                            refreshed = true;
-                            if let Ok(fresh) = bg_backend.resolve_stream(bg_tid_req.clone(), true, bg_max_kbps).await {
-                                if fresh.itag == bg_itag && fresh.clen.map_or(true, |c| c == total_len) {
-                                    bg_url = fresh.url;
-                                    bg_ua = fresh.user_agent;
-                                    next_res = fetch_upstream(
-                                        &bg_client,
-                                        &bg_url,
-                                        Some(&next_range),
-                                        bg_ua.as_deref(),
-                                        false,
-                                    )
-                                    .await;
-                                    if !matches!(&next_res, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
+                        // Fallback 1: step down to a 256 KB bounded chunk in case YouTube enforces
+                        // a tighter per-request Range cap on this rendition.
+                        let small_try = if small_end < next_end {
+                            Some(
+                                fetch_upstream(
+                                    &bg_client,
+                                    &bg_url,
+                                    Some(&small_range),
+                                    bg_ua.as_deref(),
+                                    false,
+                                )
+                                .await,
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(Ok(r)) = small_try.filter(|res| {
+                            matches!(res, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT)
+                        }) {
+                            next_res = Ok(r);
+                        } else {
+                            // Fallback 2: try open-ended Range from the same URL.
+                            let open_try = fetch_upstream(
+                                &bg_client,
+                                &bg_url,
+                                Some(&open_range),
+                                bg_ua.as_deref(),
+                                false,
+                            )
+                            .await;
+                            if matches!(&open_try, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
+                                next_res = open_try;
+                            } else if !refreshed {
+                                // Fallback 3: re-resolve a fresh URL for the same rendition.
+                                refreshed = true;
+                                if let Ok(fresh) = bg_backend.resolve_stream(bg_tid_req.clone(), true, bg_max_kbps).await {
+                                    if fresh.itag == bg_itag && fresh.clen.map_or(true, |c| c == total_len) {
+                                        bg_url = fresh.url;
+                                        bg_ua = fresh.user_agent;
                                         next_res = fetch_upstream(
                                             &bg_client,
                                             &bg_url,
-                                            Some(&open_range),
+                                            Some(&next_range),
                                             bg_ua.as_deref(),
                                             false,
                                         )
                                         .await;
+                                        if !matches!(&next_res, Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT) {
+                                            next_res = fetch_upstream(
+                                                &bg_client,
+                                                &bg_url,
+                                                Some(&small_range),
+                                                bg_ua.as_deref(),
+                                                false,
+                                            )
+                                            .await;
+                                        }
                                     }
                                 }
                             }
@@ -1025,7 +1057,20 @@ async fn handle_request(
                     }
                     current_res = match next_res {
                         Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT => r,
-                        _ => {
+                        _other => {
+                            #[cfg(all(target_os = "linux", not(test)))]
+                            {
+                                let detail = match &_other {
+                                    Ok(r) => format!("http {}", r.status().as_u16()),
+                                    Err(e) => e.clone(),
+                                };
+                                crate::linux_log::log_line(
+                                    "stream-proxy",
+                                    &format!(
+                                        "track buffer chunk failed at {downloaded}/{total_len} itag={bg_itag:?}: {detail}"
+                                    ),
+                                );
+                            }
                             bg_buf.failed.store(true, AtomicOrdering::Release);
                             bg_buf.notify.notify_waiters();
                             return;
