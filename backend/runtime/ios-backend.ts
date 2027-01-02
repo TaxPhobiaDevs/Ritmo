@@ -69,6 +69,7 @@ const RENDERER_STORES = new Set([
   "explore-covers",
   "listen-journal",
   "home-engagement",
+  "smart-shuffle-memory",
 ]);
 
 const strArg = (v: unknown): string => (typeof v === "string" ? v : "");

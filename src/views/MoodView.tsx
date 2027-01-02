@@ -83,8 +83,7 @@ function Turntable({ title, section, color, cover, mix, mixing }: { title: strin
   const ids = useMemo(() => new Set(mix.map((t) => t.id)), [mix]);
   const spinning = usePlayer((s) => s.playing && ids.has(s.queue[s.index]?.id ?? ""));
   const shuffle = (): void => {
-    usePlayer.setState({ shuffle: true });
-    playQueue(mix, Math.floor(Math.random() * mix.length));
+    usePlayer.getState().playShuffled(mix);
   };
 
   return (

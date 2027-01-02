@@ -6,7 +6,8 @@
  * its playlists is added to that playlist.
  */
 import { useEffect, useState } from "react";
-import { Folder, FolderX, MoreHorizontal, Play, Plus, Shuffle } from "lucide-react";
+import { Folder, FolderX, MoreHorizontal, Play, Plus } from "lucide-react";
+import { SpShuffle, SpSmartShuffle } from "../components/SpotifyIcons";
 import { CollectionHero, HERO_PLAY } from "../components/CollectionHero";
 import { PlaylistStack, coversOf } from "../components/PlaylistStack";
 import { HERO_ROUND } from "../components/PlaylistHero";
@@ -56,11 +57,19 @@ export function FolderView({ folderId }: { folderId: string }) {
   const inside = playlists.filter((p) => p.folderId === folder.id);
   const others = playlists.filter((p) => p.folderId !== folder.id);
   const tracks = inside.flatMap((p) => p.tracks);
+  const playingFrom = usePlayer((s) => s.playingFrom);
+  const shuffleActive = usePlayer((s) => s.shuffle);
+  const smartShuffleActive = usePlayer((s) => s.smartShuffle);
+  const isThisContext = playingFrom === folder.id;
   const facts = collectionFacts(tracks);
   const play = (shuffle: boolean): void => {
     if (!tracks.length) return;
-    if (shuffle) usePlayer.setState({ shuffle: true });
-    usePlayer.getState().playQueue(tracks, shuffle ? Math.floor(Math.random() * tracks.length) : 0, folder.id);
+    if (shuffle) {
+      if (isThisContext) usePlayer.getState().toggleShuffle();
+      else usePlayer.getState().playShuffled(tracks, folder.id);
+    } else {
+      usePlayer.getState().playQueue(tracks, 0, folder.id);
+    }
   };
 
   return (
@@ -91,8 +100,16 @@ export function FolderView({ folderId }: { folderId: string }) {
           <Play className="w-5 h-5 fill-current" />
           Play
         </button>
-        <button type="button" className={HERO_ROUND} aria-label="Shuffle" title="Shuffle" disabled={!tracks.length} onClick={() => play(true)}>
-          <Shuffle className="w-5 h-5" />
+        <button
+          type="button"
+          className={`${HERO_ROUND} ${isThisContext && shuffleActive ? "!text-primary" : ""}`}
+          aria-label={isThisContext && smartShuffleActive ? "Smart Shuffle" : "Shuffle"}
+          title={isThisContext && smartShuffleActive ? "Smart Shuffle" : isThisContext && shuffleActive ? "Enable Smart Shuffle" : "Shuffle"}
+          aria-pressed={isThisContext && shuffleActive}
+          disabled={!tracks.length}
+          onClick={() => play(true)}
+        >
+          {isThisContext && smartShuffleActive ? <SpSmartShuffle className="w-5 h-5" /> : <SpShuffle className="w-5 h-5" />}
         </button>
         <button
           type="button"

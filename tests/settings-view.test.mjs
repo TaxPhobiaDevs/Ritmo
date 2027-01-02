@@ -255,20 +255,21 @@ test("a choice, a switch row and a picker each change their setting", async () =
   }
 });
 
-test("the options under Synced lyrics stay on view while it's off, but locked", async () => {
-  useSettings.setState({ syncedLyrics: false, romanizeLyrics: false });
+test("the options under Synced lyrics stay on view while it's off, with synced-only ones locked", async () => {
+  useSettings.setState({ syncedLyrics: false, blurUnfocusedLyrics: false, romanizeLyrics: false });
   const h = await mount(ACCOUNT, { name: "settings", param: "lyrics" });
   try {
-    const romanized = h.row("Romanized lyrics");
-    assert.ok(romanized, "still on view");
-    assert.equal(romanized.querySelector("[role='switch']").disabled, true);
-    await h.press(romanized);
-    assert.equal(useSettings.getState().romanizeLyrics, false, "a click on the row doesn't change it either");
+    const blur = h.row("Blur unfocused lyrics");
+    assert.ok(blur, "still on view");
+    assert.equal(blur.querySelector("[role='switch']").disabled, true);
+    await h.press(blur);
+    assert.equal(useSettings.getState().blurUnfocusedLyrics, false, "a click on the row doesn't change it either");
+    assert.equal(h.row("Romanized lyrics").querySelector("[role='switch']").disabled, false, "romanized lyrics also work on plain lyrics");
     assert.equal(h.row("Lyrics timing").querySelector("input[type='range']").disabled, true);
     assert.match(h.$(".st-note").textContent, /while synced lyrics are on/);
     await h.press(h.row("Synced lyrics"));
     assert.equal(useSettings.getState().syncedLyrics, true);
-    assert.equal(h.row("Romanized lyrics").querySelector("[role='switch']").disabled, false, "unlocked with it on");
+    assert.equal(h.row("Blur unfocused lyrics").querySelector("[role='switch']").disabled, false, "unlocked with it on");
   } finally {
     await h.close();
   }

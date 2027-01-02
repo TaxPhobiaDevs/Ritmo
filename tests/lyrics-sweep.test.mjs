@@ -68,6 +68,9 @@ globalThis.fetch = async (input, options) => {
   if (url.host === "lrclib.net" && url.pathname === "/api/search" && p.get("track_name") === "Ponni Nadhi") {
     return reply([{ trackName: "Ponni Nadhi", artistName: "A.R. Rahman", duration: 301, syncedLyrics: "[00:01.00]x\n[00:02.00]y\n[00:03.00]z" }]);
   }
+  if (url.host === "lrclib.net" && url.pathname === "/api/search" && p.get("track_name") === "Collab Track" && p.get("artist_name")?.toLowerCase() === "leadartist") {
+    return reply([{ trackName: "Collab Track", artistName: "LeadArtist", duration: 180, syncedLyrics: null, plainLyrics: "First plain verse\nSecond plain verse" }]);
+  }
   if (url.host === "lyrics-api.boidu.dev" && url.pathname === "/qq/getLyrics" && p.get("s") === "벚꽃 엔딩") {
     // QQ's cache answers with another song's file: no "Title - Artist" opening line, still sung after this track ends.
     return reply("[ti:孤星泪]\n[ar:刘德华]\n[00:19.30]孤星泪 刘德华\n[00:30.00]我是一滴远方孤星的泪水\n[04:26.30]藏在你身上已几万年");
@@ -218,4 +221,10 @@ test("BetterLyrics is asked with the list credit first, then YouTube's own (a ba
   assert.deepEqual([list?.source, list?.synced?.[0]?.text], ["BetterLyrics", "Raataan Lambiyan line"]);
   const band = await lookUp({ id: "l3LFML_pxlY", title: "The Boxer", artist: "Simon & Garfunkel", duration: 308 });
   assert.equal(band?.source, "BetterLyrics");
+});
+
+test("LRCLIB falls back to primary-artist search and plain lyrics when multi-artist lookup misses", async () => {
+  const found = await lookUp({ id: "multiArtist01", title: "Collab Track", artist: "LeadArtist, GuestOne & GuestTwo", duration: 180 });
+  assert.equal(found?.source, "LRCLIB");
+  assert.equal(found?.plain, "First plain verse\nSecond plain verse");
 });

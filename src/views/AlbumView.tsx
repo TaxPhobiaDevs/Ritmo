@@ -96,8 +96,7 @@ export function AlbumView({ albumId }: { albumId: string }) {
   const play = (shuffle: boolean): void => {
     if (!tracks.length) return;
     if (shuffle) {
-      usePlayer.setState({ shuffle: true });
-      playQueue(tracks, Math.floor(Math.random() * tracks.length));
+      usePlayer.getState().playShuffled(tracks);
     } else {
       playQueue(tracks, 0);
     }

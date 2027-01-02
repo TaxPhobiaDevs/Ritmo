@@ -1,11 +1,13 @@
 /**
  * A Latin-letters reading of a lyric line, worked out on this machine — no
- * network, no dictionaries. Covers Korean (Hangul), Cyrillic, Japanese kana
- * and the Indian scripts that share Unicode's ISCII layout (Devanagari,
- * Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam). The
- * readings are casual, the way people type lyrics, not scholarly
- * transliteration. Lines with Chinese characters (kanji) return null: reading
- * those needs a dictionary. Providers' own romanizations always win over this.
+ * network, no dictionaries. Covers Korean (Hangul + common phonological
+ * assimilation + compatibility Jamo), Cyrillic, Japanese kana and the Indian
+ * scripts that share Unicode's ISCII layout (Devanagari, Bengali, Gurmukhi,
+ * Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam). The readings are casual,
+ * the way people type lyrics, not scholarly transliteration. Lines with
+ * Chinese characters (kanji/hanzi) return null here (the backend enriches
+ * those with contextual readings when available). Providers' own romanizations
+ * always win over this.
  */
 
 /* ------------------------------- Hangul ------------------------------- */
@@ -15,23 +17,60 @@ const HANGUL_V = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wa
 // Final consonants, and how each sounds when the next syllable starts with a vowel.
 const HANGUL_T = ["", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"];
 const HANGUL_T_LINK = ["", "g", "kk", "ks", "n", "nj", "n", "d", "r", "lg", "lm", "lb", "ls", "lt", "lp", "r", "m", "b", "bs", "s", "ss", "ng", "j", "ch", "k", "t", "p", ""];
+// Compatibility Jamo occasionally used standalone in modern K-pop lyrics (ㅋㅋ, ㅎㅎ, ㅠㅠ).
+const JAMO_COMPAT: Record<string, string> = {
+  ㄱ: "k", ㄲ: "kk", ㄴ: "n", ㄷ: "d", ㄸ: "tt", ㄹ: "r", ㅁ: "m", ㅂ: "b", ㅃ: "pp", ㅅ: "s", ㅆ: "ss",
+  ㅇ: "ng", ㅈ: "j", ㅉ: "jj", ㅊ: "ch", ㅋ: "k", ㅌ: "t", ㅍ: "p", ㅎ: "h",
+  ㅏ: "a", ㅐ: "ae", ㅑ: "ya", ㅓ: "eo", ㅔ: "e", ㅕ: "yeo", ㅗ: "o", ㅛ: "yo", ㅜ: "u", ㅠ: "yu", ㅡ: "eu", ㅣ: "i",
+};
 
 function hangul(text: string): string {
   let out = "";
   const chars = [...text];
-  chars.forEach((ch, i) => {
-    const s = ch.codePointAt(0)! - 0xac00;
+  let prevFinal = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const cp = ch.codePointAt(0)!;
+    const s = cp - 0xac00;
     if (s < 0 || s > 11171) {
-      out += ch;
-      return;
+      prevFinal = 0;
+      out += JAMO_COMPAT[ch] ?? ch;
+      continue;
     }
     const l = Math.floor(s / 588);
     const v = Math.floor((s % 588) / 28);
     const t = s % 28;
+
+    // Initial consonant adjusted by previous syllable's final (liquid assimilation ㄴ+ㄹ/ㄹ+ㄴ → ll).
+    let init = HANGUL_L[l];
+    if (prevFinal === 8 && l === 2) init = "l"; // ㄹ + ㄴ → ll
+    else if (prevFinal === 4 && l === 5) init = "l"; // ㄴ + ㄹ → ll
+    else if (prevFinal === 25 && l === 11 && v === 20) init = ""; // handled by previous ㅌ → ch
+
     const next = (chars[i + 1]?.codePointAt(0) ?? 0) - 0xac00;
-    const nextStartsWithVowel = next >= 0 && next <= 11171 && Math.floor(next / 588) === 11;
-    out += HANGUL_L[l] + HANGUL_V[v] + (nextStartsWithVowel ? HANGUL_T_LINK[t] : HANGUL_T[t]);
-  });
+    const hasNext = next >= 0 && next <= 11171;
+    const nextL = hasNext ? Math.floor(next / 588) : -1;
+    const nextV = hasNext ? Math.floor((next % 588) / 28) : -1;
+    const nextIsVowel = nextL === 11;
+    const nextIsNasal = nextL === 2 || nextL === 6; // ㄴ or ㅁ
+
+    let coda = nextIsVowel ? HANGUL_T_LINK[t] : HANGUL_T[t];
+    if (hasNext) {
+      // Common Korean nasalization & liquid assimilation rules.
+      if (nextIsNasal) {
+        if (t === 17 || t === 18 || t === 26) coda = "m"; // ㅂ/ㅄ/ㅍ + ㄴ/ㅁ → m (합니다 → hamnida, 없는 → eomneun)
+        else if (t === 7 || t === 19 || t === 20 || t === 22 || t === 23 || t === 25) coda = "n"; // ㄷ/ㅅ/ㅆ/ㅈ/ㅊ/ㅌ + ㄴ/ㅁ → n (있는 → inneun)
+        else if (t === 1 || t === 2 || t === 24) coda = "ng"; // ㄱ/ㄲ/ㅋ + ㄴ/ㅁ → ng
+      } else if (t === 4 && nextL === 5) {
+        coda = "l"; // ㄴ + ㄹ → ll
+      } else if (t === 25 && nextIsVowel && nextV === 20) {
+        coda = "ch"; // ㅌ + 이 → chi (같이 → gachi)
+      }
+    }
+
+    out += init + HANGUL_V[v] + coda;
+    prevFinal = t;
+  }
   return out;
 }
 
@@ -142,12 +181,16 @@ const INDIC_CONSONANTS: Record<number, string> = {
   0x2a: "p", 0x2b: "ph", 0x2c: "b", 0x2d: "bh", 0x2e: "m",
   0x2f: "y", 0x30: "r", 0x31: "r", 0x32: "l", 0x33: "l", 0x34: "zh", 0x35: "v",
   0x36: "sh", 0x37: "sh", 0x38: "s", 0x39: "h",
+  // Precomposed nukta consonants (Devanagari क़ ख़ ग़ ज़ ड़ ढ़ फ़ य़, Bengali ড় ঢ় য়, Gurmukhi ਖ਼ ਗ਼ ਜ਼ ड़ ਫ਼)
+  0x58: "q", 0x59: "kh", 0x5a: "gh", 0x5b: "z", 0x5c: "r", 0x5d: "rh", 0x5e: "f", 0x5f: "y",
 };
 const INDIC_SIGNS: Record<number, string> = {
   0x3e: "a", 0x3f: "i", 0x40: "ee", 0x41: "u", 0x42: "oo", 0x43: "ri", 0x44: "ri",
   0x45: "e", 0x46: "e", 0x47: "e", 0x48: "ai", 0x49: "o", 0x4a: "o", 0x4b: "o", 0x4c: "au",
+  0x55: "", 0x56: "ai", 0x57: "au",
 };
-const NUKTA_SOUNDS: Record<string, string> = { j: "z", ph: "f", k: "q", d: "r", dh: "rh" };
+const NUKTA_SOUNDS: Record<string, string> = { j: "z", ph: "f", k: "q", d: "r", dh: "rh", g: "gh", kh: "kh" };
+const LABIAL_CONSONANTS = new Set([0x2a, 0x2b, 0x2c, 0x2d, 0x2e]);
 
 function indicBlock(cp: number): [number, string, boolean] | null {
   for (const b of INDIC_BLOCKS) if (cp >= b[0] && cp < b[0] + 0x80) return b;
@@ -155,17 +198,20 @@ function indicBlock(cp: number): [number, string, boolean] | null {
 }
 
 function indic(text: string): string {
-  const cps = [...text].map((c) => c.codePointAt(0)!);
+  // Strip zero-width joiners/non-joiners that Indic scripts insert inside ligatures so words stay intact.
+  const cps = [...text].map((c) => c.codePointAt(0)!).filter((cp) => cp !== 0x200c && cp !== 0x200d);
   let out = "";
   let akshara = 0; // letters so far in this word (a one-letter word keeps its "a")
+  let doubleNext = false; // Gurmukhi addak (0x0A71) doubles the following consonant
   for (let i = 0; i < cps.length; i++) {
     const block = indicBlock(cps[i]);
     if (!block) {
       out += String.fromCodePoint(cps[i]);
       akshara = 0;
+      doubleNext = false;
       continue;
     }
-    const [start, , dropsFinalA] = block;
+    const [start, script, dropsFinalA] = block;
     const off = cps[i] - start;
     const offAt = (j: number): number | null => (j < cps.length && indicBlock(cps[j])?.[0] === start ? cps[j] - start : null);
     if (INDIC_CONSONANTS[off] !== undefined) {
@@ -174,6 +220,10 @@ function indic(text: string): string {
       if (offAt(j) === 0x3c) {
         c = NUKTA_SOUNDS[c] ?? c;
         j++;
+      }
+      if (doubleNext) {
+        c = (c.length > 0 ? c[0] : "") + c;
+        doubleNext = false;
       }
       const nxt = offAt(j);
       akshara++;
@@ -185,21 +235,35 @@ function indic(text: string): string {
         out += c + (nxt === 0x3e && !dropsFinalA ? "aa" : INDIC_SIGNS[nxt]);
         i = j;
       } else {
-        const wordEnds = nxt === null || INDIC_CONSONANTS[nxt] === undefined && INDIC_VOWELS[nxt] === undefined && nxt !== 0x01 && nxt !== 0x02;
+        const wordEnds =
+          nxt === null ||
+          (INDIC_CONSONANTS[nxt] === undefined && INDIC_VOWELS[nxt] === undefined && nxt !== 0x01 && nxt !== 0x02 && nxt !== 0x70);
         out += c + (dropsFinalA && wordEnds && akshara > 1 ? "" : "a");
         i = j - 1;
       }
     } else if (INDIC_VOWELS[off] !== undefined) {
       out += INDIC_VOWELS[off];
       akshara++;
-    } else if (off === 0x01 || off === 0x02) {
-      out += "n"; // candrabindu, anusvara
+      doubleNext = false;
+    } else if (off === 0x01 || off === 0x02 || (script === "guru" && off === 0x70)) {
+      // Anusvara / candrabindu / Gurmukhi tippi: in South Indian scripts (Telugu/Kannada/Malayalam/Tamil),
+      // word-final or pre-labial anusvara reads as "m" (మనం → manam); elsewhere "n" (संगीत → sangeet).
+      const nxt = offAt(i + 1);
+      const useM = !dropsFinalA && (nxt === null || LABIAL_CONSONANTS.has(nxt));
+      out += useM ? "m" : "n";
+    } else if (script === "guru" && off === 0x71) {
+      doubleNext = true; // Gurmukhi addak: geminate next consonant
     } else if (off === 0x03) {
       out += "h"; // visarga
     } else if (off === 0x64 || off === 0x65) {
       out += "."; // danda
     } else if (off >= 0x66 && off <= 0x6f) {
       out += String(off - 0x66);
+    } else if (off === 0x3d) {
+      // Avagraha: silent vowel prolongation marker
+    } else {
+      // Preserve any unmapped symbol instead of silently deleting it.
+      out += String.fromCodePoint(cps[i]);
     }
   }
   return out;
@@ -207,20 +271,56 @@ function indic(text: string): string {
 
 /* -------------------------------- entry -------------------------------- */
 
-const HAS_HAN = /[㐀-䶿一-鿿豈-﫿]/;
-const HAS_HANGUL = /[가-힣]/;
+export const HAS_HAN = /[㐀-䶿一-鿿豈-﫿]/;
+const HAS_HANGUL = /[가-힣ㄱ-ㅣ]/;
 const HAS_CYRILLIC = /[Ѐ-ӿ]/;
 const HAS_KANA = /[ぁ-ヿ]/;
 const HAS_INDIC = /[ऀ-ൿ]/;
+const HAS_NON_LATIN_SCRIPT = /[㐀-䶿一-鿿豈-﫿가-힣ㄱ-ㅣぁ-ヿЀ-ӿऀ-ൿ\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0E00-\u0E7F]/;
+
+/** True only when the line actually contains characters from a non-Latin script. */
+export function needsRomanization(line: string): boolean {
+  return HAS_NON_LATIN_SCRIPT.test(line);
+}
+
+function normalizeForDiff(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0370-\uFFFF]+/g, "");
+}
 
 /** The line in Latin letters, or null when it already is, or can't be read without a dictionary. */
 export function romanize(line: string): string | null {
-  if (!line || HAS_HAN.test(line)) return null;
+  if (!line) return null;
+  // Pure Japanese/Chinese lines containing Han/Kanji characters need dictionary/contextual readings
+  // (provided by backend enrichHanRomanization); don't emit half-broken Kanji output here.
+  // Exception: Korean lines with an occasional Hanja character still romanize the Hangul around it.
+  if (HAS_HAN.test(line) && !HAS_HANGUL.test(line)) return null;
   let out = line;
   let changed = false;
   if (HAS_HANGUL.test(out)) [out, changed] = [hangul(out), true];
   if (HAS_KANA.test(out)) [out, changed] = [kana(out), true];
   if (HAS_CYRILLIC.test(out)) [out, changed] = [cyrillic(out), true];
   if (HAS_INDIC.test(out)) [out, changed] = [indic(out), true];
-  return changed ? out.replace(/\s+/g, " ").trim() : null;
+  if (!changed) return null;
+  const cleaned = out.replace(/\s+/g, " ").trim();
+  if (!cleaned || normalizeForDiff(cleaned) === normalizeForDiff(line)) return null;
+  return cleaned;
+}
+
+/**
+ * Resolve the romanized subtitle to render under a lyric line.
+ * Never returns a reading for lines that are already in Latin script (e.g. Italian,
+ * English, Spanish) or when the provider's reading merely repeats the original line.
+ */
+export function resolveRomanization(original: string, providerRoman?: string | null): string | null {
+  if (!original || !needsRomanization(original)) return null;
+  const candidate = (providerRoman?.trim() || romanize(original))?.trim() ?? "";
+  if (!candidate) return null;
+  const normOrig = normalizeForDiff(original);
+  const normCand = normalizeForDiff(candidate);
+  if (!normCand || normOrig === normCand) return null;
+  return candidate;
 }

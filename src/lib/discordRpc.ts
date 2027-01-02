@@ -152,6 +152,7 @@ export function listenForDiscordRpc(): () => void {
       positionSec,
       durationSec,
       shuffle: player.shuffle,
+      smartShuffle: player.smartShuffle,
       repeat: player.repeat,
       contextLabel: room ? null : resolveContextLabel(player.playingFrom),
       viewName,
@@ -236,6 +237,7 @@ export function listenForDiscordRpc(): () => void {
       p.playing !== prev.playing ||
       p.buffering !== prev.buffering ||
       p.shuffle !== prev.shuffle ||
+      p.smartShuffle !== prev.smartShuffle ||
       p.repeat !== prev.repeat ||
       p.playingFrom !== prev.playingFrom ||
       p.seekNonce !== prev.seekNonce ||

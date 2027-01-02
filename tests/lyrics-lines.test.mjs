@@ -24,3 +24,15 @@ test("head credits go, mid-song (…) lines stay, [labels] go anywhere", () => {
     ],
   );
 });
+
+test("a genuine first lyric stamped at 0:00 is kept while 0:00 credits and 0:00-only files are dropped", () => {
+  const shown = visibleLyricLines([
+    line(0, "Wake up in the morning"),
+    line(3, "Second line"),
+  ]);
+  assert.deepEqual(shown.map((l) => [l.time, l.text]), [
+    [0, "Wake up in the morning"],
+    [3, "Second line"],
+  ]);
+  assert.deepEqual(visibleLyricLines([line(0, "Opening credit")]), []);
+});

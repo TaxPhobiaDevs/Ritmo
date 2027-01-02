@@ -4,7 +4,7 @@ import { SYNCED_STORES } from "../../src/lib/config";
 import { DEVICE_SETTINGS_FIELDS } from "./sync-merge";
 
 // The listening journal and Home engagement are personal but device-only: they switch with the account, never sync.
-const accountStores = new Set<string>([...SYNCED_STORES, "player", "artist-meta-cache", "listen-journal", "home-engagement"]);
+const accountStores = new Set<string>([...SYNCED_STORES, "player", "artist-meta-cache", "listen-journal", "home-engagement", "smart-shuffle-memory"]);
 let owner = "guest";
 let generation = randomUuid();
 const documents = new Map<string, string>();

@@ -27,6 +27,9 @@ export const SETTINGS_KEYS = new Set([
   "smartFade",
   "skipSilence",
   "autoplay",
+  "shuffleStyle",
+  "smartShuffleEnabled",
+  "smartShuffleVibe",
   "playbackSpeed",
   "reduceAnimation",
   "reduceDynamicBlur",
@@ -153,7 +156,7 @@ export function settingsFromBackup(incoming: unknown, currentEnvelope: unknown):
       continue;
     }
     // A malformed gains list would break the equalizer and the Settings page.
-    if (k in inc && (k !== "eqGains" || eqGainsOk(inc[k])) && (k !== "eqPresets" || eqPresetsOk(inc[k])) && (k !== "loudnessLevel" || ["off", "quiet", "normal", "loud"].includes(inc[k] as string)) && (k !== "matchLanguage" || matchLanguageOk(inc[k])) && (k !== "profilePhoto" || profilePhotoOk(inc[k])) && (k !== "hiddenShortcuts" || hiddenShortcutsOk(inc[k]))) next[k] = inc[k];
+    if (k in inc && (k !== "eqGains" || eqGainsOk(inc[k])) && (k !== "eqPresets" || eqPresetsOk(inc[k])) && (k !== "loudnessLevel" || ["off", "quiet", "normal", "loud"].includes(inc[k] as string)) && (k !== "shuffleStyle" || ["fewer-repeats", "standard"].includes(inc[k] as string)) && (k !== "smartShuffleVibe" || ["balanced", "familiar", "discovery"].includes(inc[k] as string)) && (k !== "matchLanguage" || matchLanguageOk(inc[k])) && (k !== "profilePhoto" || profilePhotoOk(inc[k])) && (k !== "hiddenShortcuts" || hiddenShortcutsOk(inc[k]))) next[k] = inc[k];
   }
   return next;
 }

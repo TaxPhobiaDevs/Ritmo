@@ -18,7 +18,7 @@ import { bytesToBase64, concatBytes, envVar, runtimeFetch, utf8Encode } from "..
 import { getPlatformRuntime, hasPlatformRuntime } from "../runtime/types";
 import { localTrackById } from "./local-index";
 import { pickAudio, streamTtlMs } from "./audio-format";
-import { fetchLyrics } from "./lyrics";
+import { enrichHanRomanization, fetchLyrics } from "./lyrics";
 import { largestThumbUrl, upgradeThumb } from "../../src/shared/artwork";
 import { getPoToken, invalidatePoToken } from "./po-token";
 import { DEFAULT_MARKET, rejectsMarket, resolveMarket, type ResolvedMarket } from "./market";
@@ -872,6 +872,8 @@ export interface LyricsMeta {
 }
 
 const lyricCache = new Map<string, LyricsResult | null>();
+/** Duration (seconds) used when caching a track's lyrics, so a later call with real decoded duration can upgrade a 0-duration lookup. */
+const lyricCacheDur = new Map<string, number>();
 const LYRIC_CACHE_MAX = 200;
 const QUEUE_CREDITS_CACHE_MAX = 300;
 const DURATION_CACHE_MAX = 1000;
@@ -1051,16 +1053,16 @@ export async function getLyrics(meta: LyricsMeta): Promise<LyricsResult | null> 
   // A cached answer that only LINE-synced is retried after 10 minutes: the
   // word-synced providers are rate-limited flakier than KuGou/LRCLIB, and a
   // mediocre answer should never stick for the whole session.
+  const incomingDur = typeof meta.duration === "number" && Number.isFinite(meta.duration) ? Math.round(meta.duration) : 0;
   const cachedAt = lyricCacheAt.get(meta.id) ?? 0;
   if (lyricCache.has(meta.id)) {
     const cached = lyricCache.get(meta.id) ?? null;
-    // A cached answer that only LINE-synced is retried after 10 minutes: the
-    // word-synced providers are rate-limited flakier than KuGou/LRCLIB, and a
-    // mediocre answer should never stick for the whole session. A MISS is
-    // cached the same way — a track with no lyrics must not re-run the full
-    // provider sweep every single play, but it stays retryable.
-    if (cached && cached.synced && cached.wordSynced) return cached;
-    if (Date.now() - cachedAt < 10 * 60 * 1000) return cached;
+    const prevDur = lyricCacheDur.get(meta.id) ?? 0;
+    const upgradedDuration = prevDur === 0 && incomingDur > 0 && !(cached && cached.synced && cached.wordSynced);
+    if (!upgradedDuration) {
+      if (cached && cached.synced && cached.wordSynced) return cached;
+      if (Date.now() - cachedAt < 10 * 60 * 1000) return cached;
+    }
   }
 
   // A local file's own timed lyrics come before asking anybody; an untimed tag falls through to the sweep.
@@ -1103,18 +1105,30 @@ export async function getLyrics(meta: LyricsMeta): Promise<LyricsResult | null> 
     { prioritizeWordSync: true },
     { ytMusicLyrics, ytTranscript: fetchYouTubeTranscriptCues }
   );
+  const enriched = found ? await enrichHanRomanization(found) : null;
   return rememberLyrics(
     meta.id,
-    found ? { synced: found.synced, plain: found.plain, source: found.source, wordSynced: found.wordSynced } : null
+    enriched
+      ? {
+          synced: enriched.synced,
+          plain: enriched.plain,
+          ...(enriched.plainRoman ? { plainRoman: enriched.plainRoman } : {}),
+          source: enriched.source,
+          wordSynced: enriched.wordSynced,
+        }
+      : null,
+    duration
   );
 }
 
-function rememberLyrics(id: string, result: LyricsResult | null): LyricsResult | null {
+function rememberLyrics(id: string, result: LyricsResult | null, duration = 0): LyricsResult | null {
   // Misses included — see the read path in getLyrics.
   lyricCache.set(id, result);
   lyricCacheAt.set(id, Date.now());
+  lyricCacheDur.set(id, duration);
   evictOldest(lyricCache, LYRIC_CACHE_MAX);
   evictOldest(lyricCacheAt, LYRIC_CACHE_MAX);
+  evictOldest(lyricCacheDur, LYRIC_CACHE_MAX);
   return result;
 }
 

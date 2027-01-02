@@ -45,12 +45,16 @@ import {
   SpRepeat,
   SpRepeatOne,
   SpShuffle,
+  SpSmartShuffle,
+  SpSparkle,
   SpVolumeHigh,
   SpVolumeOff,
 } from "./SpotifyIcons";
 import { SeekBar, VolumeControl } from "./Controls";
-import { useLibrary } from "../stores/library";
-import { usePlayer, shownTrack } from "../stores/player";
+import { peekArtistMeta, resolveArtistMeta } from "../stores/artistMeta";
+import { isTrackLiked, useLibrary } from "../stores/library";
+import { canSmartShuffleContext, usePlayer, shownTrack } from "../stores/player";
+import { useSmartShuffleInfo } from "../lib/smartShuffle";
 import { useSettings } from "../stores/settings";
 import { useUI, type MenuItem } from "../stores/ui";
 import { trackDraft } from "../lib/trackActions";
@@ -226,6 +230,10 @@ export function PlayerBar({
   const playing = usePlayer((s) => s.playing);
   const buffering = usePlayer((s) => s.buffering);
   const shuffle = usePlayer((s) => s.shuffle);
+  const smartShuffle = usePlayer((s) => s.smartShuffle);
+  const smartShuffleEnabled = useSettings((s) => s.smartShuffleEnabled);
+  const smartLoading = useSmartShuffleInfo((s) => s.loading);
+  const smartEligible = usePlayer((s) => smartShuffleEnabled && canSmartShuffleContext(s.playingFrom, s.queue));
   const repeat = usePlayer((s) => s.repeat);
   const toggle = usePlayer((s) => s.toggle);
   const next = usePlayer((s) => s.next);
@@ -235,7 +243,7 @@ export function PlayerBar({
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
 
-  const liked = useLibrary((s) => (track ? s.liked.some((t) => t.id === track.id) : false));
+  const liked = useLibrary((s) => (track ? isTrackLiked(s.liked, track.id) : false));
   const hideVolumeBar = useSettings((s) => s.hideVolumeBar);
   const coverDrag = useDrag({ track: track ?? { id: "", title: "", artist: "", duration: 0, thumb: "" } });
 
@@ -258,7 +266,13 @@ export function PlayerBar({
       {
         label: liked ? "Remove from Liked Songs" : "Add to Liked Songs",
         icon: Heart,
-        action: () => toggleLikeSong(track),
+        action: () => {
+          toggleLikeSong(track);
+          if (!liked && track.smartShuffle) {
+            const p = usePlayer.getState();
+            if (p.queue[p.index]?.id === track.id) p.promoteSmartTrack(p.index);
+          }
+        },
       },
       {
         label: "Add to playlist",
@@ -277,6 +291,10 @@ export function PlayerBar({
                   useUI.getState().toast(`Removed from "${p.name}"`);
                 } else {
                   const { added, told } = addSongsToPlaylists([p.id], [track]);
+                  if (added && track.smartShuffle) {
+                    const st = usePlayer.getState();
+                    if (st.queue[st.index]?.id === track.id) st.promoteSmartTrack(st.index);
+                  }
                   if (!told) useUI.getState().toast(added ? `Added to "${p.name}"` : "Already in this playlist");
                 }
               },
@@ -366,6 +384,33 @@ export function PlayerBar({
 
   const VolIcon = muted || volume === 0 ? SpVolumeOff : SpVolumeHigh;
 
+  const openArtist = (): void => {
+    if (!track || !track.artist) return;
+    const go = (id: string): void => {
+      useUI.setState({ nowPlayingOpen: false });
+      useUI.getState().navigate({ name: "artist", param: id });
+    };
+    if (track.artistId) {
+      go(track.artistId);
+      return;
+    }
+    const cached = peekArtistMeta(track.artist);
+    if (cached?.id) {
+      go(cached.id);
+      return;
+    }
+    const primary = track.artist.split(/\s*(?:,|&|\bfeat\.?|\bft\.?|×|x)\s*/i)[0]?.trim() || track.artist;
+    void resolveArtistMeta(primary).then((meta) => {
+      if (meta?.id) {
+        go(meta.id);
+      } else {
+        useUI.setState({ nowPlayingOpen: false });
+        useUI.getState().setSearchQuery(primary);
+        useUI.getState().navigate({ name: "search" });
+      }
+    });
+  };
+
   const Wrapper = embedded ? "div" : "footer";
 
   return (
@@ -416,14 +461,24 @@ export function PlayerBar({
               </div>
             )}
           </button>
-          <div className="ml-2.5 min-w-0">
-            <button onClick={toggleNowPlaying} className="block w-full text-left animate-meta-in" key={track ? `meta-${track.id}` : "meta-none"}>
+          <div className="ml-2.5 min-w-0 animate-meta-in" key={track ? `meta-${track.id}` : "meta-none"}>
+            <button type="button" onClick={toggleNowPlaying} className="block w-full text-left">
               <span className="block min-w-0 px-1.5 -mx-1.5 text-[14px] leading-[19px] text-ink-hi hover:underline">
                 <FitText mode="auto" autoActive={playing} text={track ? shortTitle(track.title) : "Nothing playing"} full={track?.title} />
               </span>
-              <span className="block min-w-0 px-1.5 -mx-1.5 text-[12px] leading-[17px] text-ink-dim hover:underline">
-                <FitText mode="auto" autoActive={playing} text={track ? track.artist : "Search for something to play"} />
-              </span>
+            </button>
+            <button
+              type="button"
+              onClick={track ? openArtist : toggleNowPlaying}
+              title={track ? `Go to ${track.artist}` : undefined}
+              className="flex w-full items-center gap-1 min-w-0 text-left px-1.5 -mx-1.5 text-[12px] leading-[17px] text-ink-dim hover:text-ink-hi hover:underline"
+            >
+              {track?.smartShuffle && (
+                <span title="Suggested by Smart Shuffle" className="inline-flex shrink-0 text-primary">
+                  <SpSparkle className="w-3 h-3" />
+                </span>
+              )}
+              <FitText mode="auto" autoActive={playing} text={track ? track.artist : "Search for something to play"} />
             </button>
           </div>
           {track && (
@@ -461,9 +516,25 @@ export function PlayerBar({
                 onClick={toggleShuffle}
                 active={!roomCaps.inRoom && shuffle}
                 disabled={roomCaps.inRoom}
-                title={roomCaps.inRoom ? "Shuffle is disabled in Rooms" : shuffle ? "Disable Shuffle" : "Enable Shuffle"}
+                title={
+                  roomCaps.inRoom
+                    ? "Shuffle is disabled in Rooms"
+                    : smartShuffle
+                      ? smartLoading
+                        ? "Smart Shuffle (finding songs…)"
+                        : "Disable Smart Shuffle"
+                      : shuffle
+                        ? smartEligible
+                          ? "Enable Smart Shuffle"
+                          : "Disable Shuffle"
+                        : "Enable Shuffle"
+                }
               >
-                <SpShuffle />
+                {!roomCaps.inRoom && smartShuffle ? (
+                  <SpSmartShuffle className={`w-4 h-4 ${smartLoading ? "animate-pulse" : ""}`} />
+                ) : (
+                  <SpShuffle />
+                )}
               </TransportButton>
               <TransportButton
                 onClick={() => prev()}

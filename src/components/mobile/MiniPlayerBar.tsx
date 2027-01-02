@@ -13,7 +13,7 @@ import { upgradeArtwork } from "../../lib/artwork";
 import { shortTitle } from "../../lib/format";
 import { triggerLightHaptic } from "../../lib/edgeSwipeBack";
 import { rejoinRoomPlayback } from "../../lib/rooms";
-import { useLibrary } from "../../stores/library";
+import { isTrackLiked, useLibrary } from "../../stores/library";
 import { shownTrack, usePlayer } from "../../stores/player";
 import { getMyRoomCapabilities, useRoom } from "../../stores/room";
 import { useUI } from "../../stores/ui";
@@ -47,7 +47,7 @@ export function MiniPlayerBar() {
   const toggle = usePlayer((s) => s.toggle);
   const next = usePlayer((s) => s.next);
   const prev = usePlayer((s) => s.prev);
-  const liked = useLibrary((s) => (track ? s.liked.some((t) => t.id === track.id) : false));
+  const liked = useLibrary((s) => (track ? isTrackLiked(s.liked, track.id) : false));
   const toggleNowPlaying = useUI((s) => s.toggleNowPlaying);
 
   const roomView = useRoom((s) => s.view);

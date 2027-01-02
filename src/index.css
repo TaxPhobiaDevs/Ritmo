@@ -134,6 +134,7 @@ body {
   position: relative;
   padding: 6px;
   max-height: inherit;
+  overflow-x: hidden;
   overflow-y: auto;
   border-radius: inherit;
   overscroll-behavior: contain;
@@ -1101,13 +1102,15 @@ body.ritmo-dragging * {
   left: 0;
   right: 0;
   top: 0;
-  border-radius: 12px;
+  border-radius: 8px;
   overflow: hidden;
   pointer-events: none;
 }
 .tl-light {
+  z-index: 0;
   opacity: 0;
-  transition: transform 240ms var(--ease-enter), height 240ms var(--ease-enter), opacity 320ms ease;
+  will-change: transform, opacity;
+  transition: transform 120ms cubic-bezier(0.2, 0.9, 0.3, 1), opacity 200ms ease;
 }
 .tl-light.is-on {
   opacity: 1;

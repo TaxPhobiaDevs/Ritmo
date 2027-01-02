@@ -5,6 +5,7 @@ import { coalescedStorage } from "../lib/persist";
 import { recordDeletionChanges } from "../lib/deletion-sync";
 import type { DeletionChange, DeletionSync } from "../lib/deletion-sync";
 import { activeSort, type PlaylistSort } from "../lib/playlistSort";
+import { stripSmartFlag } from "../lib/shuffle";
 import type { Track } from "../types";
 
 export interface Playlist {
@@ -164,6 +165,18 @@ function withChanges(
   set({ ...next, deletionSync: recordDeletionChanges(get(), next, changes) });
 }
 
+const likedIdSets = new WeakMap<readonly Track[], Set<string>>();
+
+/** O(1) liked-song membership check backed by a WeakMap keyed on the immutable `liked` array. */
+export function isTrackLiked(liked: readonly Track[], id: string): boolean {
+  let set = likedIdSets.get(liked);
+  if (!set) {
+    set = new Set(liked.map((t) => t.id));
+    likedIdSets.set(liked, set);
+  }
+  return set.has(id);
+}
+
 export const useLibrary = create<LibraryState>()(
   persist(
     (set, get) => ({
@@ -187,20 +200,21 @@ export const useLibrary = create<LibraryState>()(
       },
 
       isLiked(id) {
-        return get().liked.some((t) => t.id === id);
+        return isTrackLiked(get().liked, id);
       },
 
       toggleLike(track) {
+        const clean = stripSmartFlag(track);
         const { liked } = get();
-        const wasLiked = liked.some((t) => t.id === track.id);
+        const wasLiked = liked.some((t) => t.id === clean.id);
         // Replay the desired value, not a toggle against the restored value.
-        hydrationLikes?.set(track.id, { track, liked: !wasLiked });
+        hydrationLikes?.set(clean.id, { track: clean, liked: !wasLiked });
         if (wasLiked) {
-          withChanges(set, get, { liked: liked.filter((t) => t.id !== track.id) },
-            [{ kind: "delete", group: "liked", id: track.id }]);
+          withChanges(set, get, { liked: liked.filter((t) => t.id !== clean.id) },
+            [{ kind: "delete", group: "liked", id: clean.id }]);
         } else {
-          withChanges(set, get, { liked: [track, ...liked] },
-            [{ kind: "add", group: "liked", id: track.id }]);
+          withChanges(set, get, { liked: [clean, ...liked] },
+            [{ kind: "add", group: "liked", id: clean.id }]);
         }
       },
 
@@ -267,16 +281,17 @@ export const useLibrary = create<LibraryState>()(
       },
 
       addToPlaylist(playlistId, track) {
+        const clean = stripSmartFlag(track);
         const playlists = get().playlists.map((p) => {
           if (p.id !== playlistId) return p;
-          if (p.tracks.some((t) => t.id === track.id)) return p;
-          return { ...p, tracks: [...p.tracks, track] };
+          if (p.tracks.some((t) => t.id === clean.id)) return p;
+          return { ...p, tracks: [...p.tracks, clean] };
         });
         const target = get().playlists.find((p) => p.id === playlistId);
-        const dup = target?.tracks.some((t) => t.id === track.id) ?? false;
+        const dup = target?.tracks.some((t) => t.id === clean.id) ?? false;
         if (!target || dup) return false;
         withChanges(set, get, { playlists },
-          [{ kind: "add", group: "tracks", id: track.id, parent: playlistId }]);
+          [{ kind: "add", group: "tracks", id: clean.id, parent: playlistId }]);
         return true;
       },
 
@@ -373,10 +388,11 @@ export const useLibrary = create<LibraryState>()(
       },
 
       pushHistory(track) {
-        hydrationHistory?.push(track);
-        const rest = get().history.filter((t) => t.id !== track.id);
-        withChanges(set, get, { history: [track, ...rest].slice(0, 200) },
-          [{ kind: "add", group: "history", id: track.id }]);
+        const clean = stripSmartFlag(track);
+        hydrationHistory?.push(clean);
+        const rest = get().history.filter((t) => t.id !== clean.id);
+        withChanges(set, get, { history: [clean, ...rest].slice(0, 200) },
+          [{ kind: "add", group: "history", id: clean.id }]);
       },
 
       clearHistory() {

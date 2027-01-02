@@ -57,6 +57,8 @@ export interface ProviderResult {
   lines: SyncedLyricLine[];
   /** set when the provider only answered with untimed text */
   plainText?: string;
+  /** true when matched to a studio cut whose duration differs >6s from the playing video */
+  durationStretched?: boolean;
 }
 
 const UA =
@@ -496,29 +498,44 @@ function toResult(source: string, lines: SyncedLyricLine[]): ProviderResult | nu
 
 /* ------------------------------ LRC parsing ----------------------------- */
 
-/** Plain LRC → line-synced lines (seconds). Word stamps `<…>` are ignored. */
-function parseLrc(lrc: string): SyncedLyricLine[] {
+/** Extract the standard LRC `[offset:±ms]` header tag (positive = shift lyrics earlier). */
+function lrcOffsetSeconds(lrc: string): number {
+  const m = /^\s*\[offset\s*:\s*([+-]?\d+)\s*]\s*$/im.exec(lrc);
+  if (!m) return 0;
+  const ms = parseInt(m[1], 10);
+  if (!Number.isFinite(ms) || Math.abs(ms) > 60_000) return 0;
+  return -ms / 1000;
+}
+
+/** Plain LRC → line-synced lines (seconds). Supports `[offset:±ms]` and multi-timestamp lines (`[00:30][01:45]Chorus`). */
+export function parseLrc(lrc: string): SyncedLyricLine[] {
+  const delta = lrcOffsetSeconds(lrc);
   const rows: { time: number; text: string }[] = [];
   for (const raw of lrc.split(/\r?\n/)) {
-    const m = /^\[(\d{1,3}):(\d{2})[.:](\d{2,3})](.*)$/.exec(raw.trim());
-    if (!m) continue;
-    const text = decodeEntities(m[4].replace(/<\d{1,3}:\d{2}[.:]\d{2,3}>/g, "").trim());
-    rows.push({ time: stampMs(m[1], m[2], m[3]) / 1000, text });
+    const trimmed = raw.trim();
+    const head = /^((?:\[\d{1,3}:\d{2}[.:]\d{2,3}])+)(.*)$/.exec(trimmed);
+    if (!head) continue;
+    const text = decodeEntities(head[2].replace(/<\d{1,3}:\d{2}[.:]\d{2,3}>/g, "").trim());
+    for (const st of head[1].matchAll(/\[(\d{1,3}):(\d{2})[.:](\d{2,3})]/g)) {
+      const time = Math.max(0, stampMs(st[1], st[2], st[3]) / 1000 + delta);
+      rows.push({ time, text });
+    }
   }
   rows.sort((a, b) => a.time - b.time);
   return rows;
 }
 
-/** Word-timed rich LRC: `[mm:ss.xx]<mm:ss.xx>word …` → seconds. */
-function parseEnhancedLrc(lrc: string): SyncedLyricLine[] {
+/** Word-timed rich LRC: `[mm:ss.xx]<mm:ss.xx>word …` → seconds (honors `[offset:±ms]`). */
+export function parseEnhancedLrc(lrc: string): SyncedLyricLine[] {
+  const delta = lrcOffsetSeconds(lrc);
   const rows: { time: number; words: { start: number; text: string }[]; plain: string }[] = [];
   for (const raw of lrc.split(/\r?\n/)) {
     const m = /^\[(\d{1,3}):(\d{2})[.:](\d{2,3})](.*)$/.exec(raw.trim());
     if (!m) continue;
-    const time = stampMs(m[1], m[2], m[3]) / 1000;
+    const time = Math.max(0, stampMs(m[1], m[2], m[3]) / 1000 + delta);
     const rest = decodeEntities(m[4]);
     const words = [...rest.matchAll(/<(\d{1,3}):(\d{2})[.:](\d{2,3})>([^<]*)/g)].map((w) => ({
-      start: stampMs(w[1], w[2], w[3]) / 1000,
+      start: Math.max(0, stampMs(w[1], w[2], w[3]) / 1000 + delta),
       text: w[4].trim(),
     }));
     rows.push({ time, words, plain: rest.replace(/<\d{1,3}:\d{2}[.:]\d{2,3}>/g, "").trim() });
@@ -867,14 +884,19 @@ export function parseTtml(ttml: string): SyncedLyricLine[] {
         gap += " "; // a <br/> or other tag between words still separates them
       }
     }
-    const romanText = (key ? romans.get(key) : undefined) ?? (plainText(roman) || undefined);
-    const extras = romanText ? { roman: romanText } : {};
+    const rawRoman = (key ? romans.get(key) : undefined) ?? (plainText(roman) || undefined);
 
     if (main.length === 0 && backing.length === 0) {
       // Line-synced TTML: bare text, no timed spans.
       const text = decodeEntities(all).trim();
       if (!text) continue;
-      lines.push({ time: begin, text, end: end != null && end > begin ? end : undefined, ...extras });
+      const romanText = keepUsefulRoman(text, rawRoman);
+      lines.push({
+        time: begin,
+        text,
+        end: end != null && end > begin ? end : undefined,
+        ...(romanText ? { roman: romanText } : {}),
+      });
       continue;
     }
 
@@ -883,6 +905,9 @@ export function parseTtml(ttml: string): SyncedLyricLine[] {
     // A line that is only background vocals is shown as the line itself.
     if (!words.length) [words, bgWords] = [bgWords, []];
     if (words.length === 0) continue;
+    const lineText = words.map((w) => w.text).join(" ");
+    const romanText = keepUsefulRoman(lineText, rawRoman);
+    const extras = romanText ? { roman: romanText } : {};
     const firstStart = Math.min(words[0].start, bgWords[0]?.start ?? Infinity);
     const lastEnd = Math.max(words[words.length - 1].end, bgWords.at(-1)?.end ?? 0);
     lines.push({
@@ -1541,6 +1566,7 @@ async function fetchLrclib(q: LyricQuery): Promise<ProviderResult | null> {
   const titles = full && full.toLowerCase() !== stripped.toLowerCase() ? [full, stripped] : [stripped];
 
   let plainOnly: ProviderResult | null = null;
+  const primaryArtist = artistNames(q.artist || "")[0] ?? "";
   for (const title of titles) {
     if (artist && q.duration > 0) {
       const album = q.album ? `&album_name=${enc(cleanTitle(q.album))}` : "";
@@ -1559,11 +1585,23 @@ async function fetchLrclib(q: LyricQuery): Promise<ProviderResult | null> {
     if (artist) {
       const results = await lrclibGet(`/search?track_name=${enc(title)}&artist_name=${enc(artist)}`);
       const hit = pickLrclibSearchHit(results, q);
-      if (hit) return hit;
+      if (hit?.lines.length) return hit;
+      plainOnly = plainOnly ?? hit;
+      // Multi-artist credits ("A, B & C") often miss LRCLIB's exact artist_name filter;
+      // retry with the primary artist alone (still validated by namesRecording).
+      if (primaryArtist && primaryArtist.toLowerCase() !== artist.toLowerCase()) {
+        const primaryResults = await lrclibGet(`/search?track_name=${enc(title)}&artist_name=${enc(primaryArtist)}`);
+        const pHit = pickLrclibSearchHit(primaryResults, q);
+        if (pHit?.lines.length) return pHit;
+        plainOnly = plainOnly ?? pHit;
+      }
     }
   }
-  const qResults = await lrclibGet(`/search?q=${enc(`${artist} ${stripped}`.trim())}`);
-  return pickLrclibSearchHit(qResults, q) ?? plainOnly;
+  const qArtist = primaryArtist || artist;
+  const qResults = await lrclibGet(`/search?q=${enc(`${qArtist} ${stripped}`.trim())}`);
+  const qHit = pickLrclibSearchHit(qResults, q);
+  if (qHit?.lines.length) return qHit;
+  return qHit ?? plainOnly;
 }
 
 /**
@@ -1572,26 +1610,30 @@ async function fetchLrclib(q: LyricQuery): Promise<ProviderResult | null> {
  * track — the difference between the studio cut
  * and the sped-up edit that shares its name. With no credit to check, the
  * length has to carry the match: only a record within tolerance.
+ * Falls back to a validated plain-lyrics record when no synced record exists.
  */
 function pickLrclibSearchHit(results: any, q: LyricQuery): ProviderResult | null {
   if (!Array.isArray(results)) return null;
-  const synced = results.filter(
-    (rec: any) =>
-      typeof rec?.syncedLyrics === "string" &&
-      rec.syncedLyrics.trim() &&
-      namesRecording(String(rec?.trackName ?? ""), String(rec?.artistName ?? ""), q, { length: rec?.duration })
+  const pickBest = (pool: any[]): ProviderResult | null => {
+    if (!pool.length) return null;
+    const credited = artistNames(q.artist || "").length > 0;
+    const seconds = Math.round(q.duration);
+    if (seconds <= 0) return credited ? lyricsFromLrclibRecord(pool[0]) : null;
+    const near = pool.filter((rec: any) => withinTolerance(rec?.duration, seconds));
+    if (!credited && !near.length) return null;
+    const candidates = near.length ? near : pool;
+    const best = candidates.reduce((a: any, b: any) =>
+      Math.abs((b?.duration ?? 1e9) - seconds) < Math.abs((a?.duration ?? 1e9) - seconds) ? b : a
+    );
+    return lyricsFromLrclibRecord(best);
+  };
+  const matching = results.filter((rec: any) =>
+    namesRecording(String(rec?.trackName ?? ""), String(rec?.artistName ?? ""), q, { length: rec?.duration })
   );
-  if (!synced.length) return null;
-  const credited = artistNames(q.artist || "").length > 0;
-  const seconds = Math.round(q.duration);
-  if (seconds <= 0) return credited ? lyricsFromLrclibRecord(synced[0]) : null;
-  const near = synced.filter((rec: any) => withinTolerance(rec?.duration, seconds));
-  if (!credited && !near.length) return null;
-  const pool = near.length ? near : synced;
-  const best = pool.reduce((a: any, b: any) =>
-    Math.abs((b?.duration ?? 1e9) - seconds) < Math.abs((a?.duration ?? 1e9) - seconds) ? b : a
-  );
-  return lyricsFromLrclibRecord(best);
+  const synced = matching.filter((rec: any) => typeof rec?.syncedLyrics === "string" && rec.syncedLyrics.trim());
+  if (synced.length) return pickBest(synced);
+  const plain = matching.filter((rec: any) => typeof rec?.plainLyrics === "string" && rec.plainLyrics.trim());
+  return pickBest(plain);
 }
 
 /* -------------------------------- lrc.red -------------------------------- */
@@ -1731,22 +1773,20 @@ async function fetchLrcRed(
   recording: Promise<RecordingHit | null>,
   get: DocumentFetch
 ): Promise<ProviderResult | null> {
-  const identified = recording.then((hit) => lrcRedDocument(hit?.isrc));
+  const identifiedHit = await recording;
+  const identified = lrcRedDocument(identifiedHit?.isrc);
   const search = (): Promise<string | null> =>
     lrcRedSearch(q).then((hits) => lrcRedDocument(pickLrcRedHit(hits, q)?.isrc));
-  // The order: the recording identify named, and lrc.red's own search
-  // only when it named none. The search starts alongside, so a miss costs no
-  // extra round trip, but it never goes first: one song released in four
-  // languages at one length ties every test, and the search's pick among them
-  // is arbitrary. (A recording remembered from an earlier play needs no search.)
   const searched = q.id && isrcCache.has(q.id) ? null : search();
-  const doc = (await identified) ?? (searched ? await searched : null);
+  const doc = identified ?? (searched ? await searched : null);
   const answer = await ttmlAnswer("lrc.red", doc, get);
-  if (answer) return answer;
-  // A recording lrc.red has no document for is often filed under a sibling
-  // release's code, so the other way of naming it still gets its turn.
-  const other = (await Promise.all([identified, searched ?? search()])).find((d) => d && d !== doc) ?? null;
-  return other ? ttmlAnswer("lrc.red", other, get) : null;
+  if (answer) {
+    return doc === identified && identifiedHit?.stretched ? { ...answer, durationStretched: true } : answer;
+  }
+  const other = (await Promise.all([Promise.resolve(identified), searched ?? search()])).find((d) => d && d !== doc) ?? null;
+  if (!other) return null;
+  const alt = await ttmlAnswer("lrc.red", other, get);
+  return alt && other === identified && identifiedHit?.stretched ? { ...alt, durationStretched: true } : alt;
 }
 
 /* ------------------------------ BiniLyrics ------------------------------- */
@@ -1768,6 +1808,8 @@ const BINI = "https://lyrics-api.binimum.org/";
 interface RecordingHit {
   isrc: string | null;
   lyricsUrl: string | null;
+  /** true when a music video matched a studio cut differing by >6s in runtime */
+  stretched?: boolean;
 }
 
 /** One row of a Bini search (the lrc.red catalogue behind it). */
@@ -1870,10 +1912,12 @@ function identifyRecording(q: LyricQuery): { hit: Promise<RecordingHit | null>; 
     .then((rows): RecordingHit | null => {
       const row = pickLrcRedRow(rows, q);
       if (!row?.isrc) return null;
-      // A pick made on title and length alone is a guess: used for this play,
-      // never remembered for the next one.
-      if (q.id && artistNames(q.artist || "").length) rememberIsrc(q.id, row.isrc);
-      return { isrc: row.isrc, lyricsUrl: row.lyricsUrl ?? null };
+      const recDur = Number(row.duration) || 0;
+      const stretched = q.duration > 0 && recDur > 0 && Math.abs(recDur - q.duration) > 6;
+      // A pick made on title and length alone, or stretched across a long music video intro,
+      // is never pinned into isrcCache for future plays.
+      if (q.id && artistNames(q.artist || "").length && !stretched) rememberIsrc(q.id, row.isrc);
+      return { isrc: row.isrc, lyricsUrl: row.lyricsUrl ?? null, stretched };
     })
     .catch((): RecordingHit | null => null);
   const hit = Promise.race([
@@ -1892,7 +1936,8 @@ async function fetchBini(recording: Promise<RecordingHit | null>, get: DocumentF
     const isrc = hit.isrc;
     url = (await biniSearch({ isrc })).find((r) => r?.isrc === isrc)?.lyricsUrl ?? null;
   }
-  return ttmlAnswer("BiniLyrics", url, get);
+  const answer = await ttmlAnswer("BiniLyrics", url, get);
+  return answer && hit?.stretched ? { ...answer, durationStretched: true } : answer;
 }
 
 /* -------------------------- BetterLyrics Portato ------------------------- */
@@ -2499,6 +2544,209 @@ export interface FetchedLyrics {
   wordSynced: boolean;
   synced: SyncedLyricLine[] | null;
   plain: string | null;
+  plainRoman?: string | null;
+}
+
+/* --------------------- On-demand non-Latin romanizer --------------------- */
+
+const HAN_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+const KANA_CHAR_RE = /[\u3040-\u30FF]/;
+const HANGUL_CHAR_RE = /[\uAC00-\uD7A3\u3130-\u318F]/;
+const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
+const THAI_CHAR_RE = /[\u0E00-\u0E7F]/;
+const GREEK_CHAR_RE = /[\u0370-\u03FF]/;
+const HEBREW_CHAR_RE = /[\u0590-\u05FF]/;
+const ANY_NON_LATIN_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7A3\u3130-\u318F\u3040-\u30FF\u0400-\u04FF\u0900-\u0D7F\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0E00-\u0E7F]/;
+/** Scripts that need a contextual/dictionary romanizer (client handles Hangul/Kana/Cyrillic/Indic offline). */
+const DICT_ROMAN_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0E00-\u0E7F]/;
+
+function normRomanDiff(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0370-\uFFFF]+/g, "");
+}
+
+/** Drop redundant provider romanizations on Latin lines or lines identical to their reading. */
+function keepUsefulRoman(original: string, roman: string | undefined): string | undefined {
+  if (!roman || !ANY_NON_LATIN_RE.test(original)) return undefined;
+  const trimmed = roman.trim();
+  if (!trimmed) return undefined;
+  if (normRomanDiff(original) === normRomanDiff(trimmed)) return undefined;
+  return trimmed;
+}
+
+/**
+ * Parse the transliteration string returned by Google's lightweight `dt=rm`
+ * endpoint (`json[0]` contains `[translated, source, ...]` tuples followed by
+ * a final `[null, null, null, romanizedSource]` tuple).
+ */
+export function parseGtxRomanization(rawJson: string): string | null {
+  try {
+    const parsed = JSON.parse(rawJson);
+    const segs = Array.isArray(parsed?.[0]) ? parsed[0] : null;
+    if (!segs) return null;
+    const parts: string[] = [];
+    for (const seg of segs) {
+      if (Array.isArray(seg) && typeof seg[3] === "string" && seg[3].trim()) {
+        parts.push(seg[3]);
+      }
+    }
+    return parts.length ? parts.join("") : null;
+  } catch {
+    return null;
+  }
+}
+
+type GtxLang = "ja" | "zh-CN" | "ar" | "th" | "el" | "he";
+
+function detectDictRomanLang(sample: string): GtxLang | null {
+  if (HAN_CHAR_RE.test(sample)) return KANA_CHAR_RE.test(sample) ? "ja" : "zh-CN";
+  if (ARABIC_CHAR_RE.test(sample)) return "ar";
+  if (THAI_CHAR_RE.test(sample)) return "th";
+  if (GREEK_CHAR_RE.test(sample)) return "el";
+  if (HEBREW_CHAR_RE.test(sample)) return "he";
+  return null;
+}
+
+const GTX_DELIM = " /// ";
+const GTX_SPLIT_RE = /\s*\/\s*\/\s*\/\s*/;
+
+/** Split a joined GTX romanization back into per-line readings (handles `///` spaced as `/ / /` in `ja` and `\n`). */
+export function splitGtxRomanLines(rom: string, expectedCount: number): string[] | null {
+  if (expectedCount <= 0) return [];
+  if (expectedCount === 1) return [rom.trim()];
+  const bySlash = rom.split(GTX_SPLIT_RE);
+  if (bySlash.length === expectedCount) return bySlash.map((s) => s.trim());
+  const byLine = rom.split(/\r?\n/);
+  if (byLine.length === expectedCount) return byLine.map((s) => s.trim());
+  return null;
+}
+
+async function requestGtxChunk(chunk: readonly string[], lang: GtxLang): Promise<string[] | null> {
+  // Replace any literal triple-slash inside a lyric so it can't confuse our delimiter split.
+  const q = chunk.map((l) => l.replace(/\/{3,}/g, "/")).join(GTX_DELIM);
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${lang}&tl=en&dt=rm&q=${encodeURIComponent(q)}`;
+  const body = await getText(url, 4000, { "User-Agent": UA });
+  if (!body) return null;
+  const rom = parseGtxRomanization(body);
+  if (!rom) return null;
+  const split = splitGtxRomanLines(rom, chunk.length);
+  if (split) return split;
+  // If GTX merged a boundary inside a large chunk, bisect once so the song still romanizes cleanly.
+  if (chunk.length >= 4) {
+    const mid = Math.ceil(chunk.length / 2);
+    const [left, right] = await Promise.all([
+      requestGtxChunk(chunk.slice(0, mid), lang),
+      requestGtxChunk(chunk.slice(mid), lang),
+    ]);
+    if (left && right) return [...left, ...right];
+  }
+  return null;
+}
+
+/**
+ * Batch-romanizes an array of dictionary-dependent non-Latin lyric lines
+ * (Japanese Kanji, Chinese Hanzi, Arabic, Thai, Greek, Hebrew) using a
+ * delimiter preserved by Google's `dt=rm` endpoint. Never throws.
+ */
+async function fetchHanRomanizationLines(lines: readonly string[], lang: GtxLang): Promise<string[] | null> {
+  if (!lines.length) return null;
+  const MAX_CHUNK_CHARS = 1200;
+  const chunks: string[][] = [];
+  let cur: string[] = [];
+  let len = 0;
+  for (const line of lines) {
+    if (cur.length > 0 && len + line.length + GTX_DELIM.length > MAX_CHUNK_CHARS) {
+      chunks.push(cur);
+      cur = [];
+      len = 0;
+    }
+    cur.push(line);
+    len += line.length + GTX_DELIM.length;
+  }
+  if (cur.length) chunks.push(cur);
+
+  const out: string[] = [];
+  for (const chunk of chunks) {
+    const part = await requestGtxChunk(chunk, lang);
+    if (!part) return null;
+    out.push(...part);
+  }
+  return out;
+}
+
+function lineNeedsDictRoman(text: string): boolean {
+  if (!DICT_ROMAN_RE.test(text)) return false;
+  // Korean lines with an occasional Hanja char are handled offline by the client Hangul romanizer.
+  if (HANGUL_CHAR_RE.test(text) && !ARABIC_CHAR_RE.test(text) && !THAI_CHAR_RE.test(text) && !GREEK_CHAR_RE.test(text) && !HEBREW_CHAR_RE.test(text)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Enriches fetched lyrics containing Japanese Kanji, Chinese Hanzi, Arabic,
+ * Thai, Greek or Hebrew with contextual Latin-letter readings (`line.roman` /
+ * `plainRoman`) when the provider didn't already include them. Zero network
+ * calls for Latin, Korean, Cyrillic, pure-Kana, or Indic songs.
+ */
+export async function enrichHanRomanization(lyrics: FetchedLyrics): Promise<FetchedLyrics> {
+  try {
+    if (lyrics.synced?.length) {
+      const targetIdx: number[] = [];
+      const targetTexts: string[] = [];
+      const allText = lyrics.synced.map((l) => l.text).join("\n");
+      const lang = detectDictRomanLang(allText);
+      if (!lang) return lyrics;
+      for (let i = 0; i < lyrics.synced.length; i++) {
+        const l = lyrics.synced[i];
+        if (!l.gap && !l.roman && lineNeedsDictRoman(l.text)) {
+          targetIdx.push(i);
+          targetTexts.push(l.text.trim());
+        }
+      }
+      if (!targetIdx.length) return lyrics;
+      const roms = await fetchHanRomanizationLines(targetTexts, lang);
+      if (!roms || roms.length !== targetIdx.length) return lyrics;
+      const next = [...lyrics.synced];
+      for (let k = 0; k < targetIdx.length; k++) {
+        const useful = keepUsefulRoman(targetTexts[k], roms[k]);
+        if (useful) {
+          next[targetIdx[k]] = { ...next[targetIdx[k]], roman: useful };
+        }
+      }
+      return { ...lyrics, synced: next };
+    }
+
+    if (lyrics.plain && DICT_ROMAN_RE.test(lyrics.plain)) {
+      const lang = detectDictRomanLang(lyrics.plain);
+      if (!lang) return lyrics;
+      const rawLines = lyrics.plain.split(/\r?\n/);
+      const targetIdx: number[] = [];
+      const targetTexts: string[] = [];
+      for (let i = 0; i < rawLines.length; i++) {
+        const t = rawLines[i].trim();
+        if (t && !/^\[[^\]]*]$/.test(t) && lineNeedsDictRoman(t)) {
+          targetIdx.push(i);
+          targetTexts.push(t);
+        }
+      }
+      if (!targetIdx.length) return lyrics;
+      const roms = await fetchHanRomanizationLines(targetTexts, lang);
+      if (!roms || roms.length !== targetIdx.length) return lyrics;
+      const aligned = rawLines.map(() => "");
+      for (let k = 0; k < targetIdx.length; k++) {
+        const useful = keepUsefulRoman(targetTexts[k], roms[k]);
+        if (useful) aligned[targetIdx[k]] = useful;
+      }
+      return { ...lyrics, plainRoman: aligned.join("\n") };
+    }
+  } catch {
+    /* never let romanization failure break lyrics */
+  }
+  return lyrics;
 }
 
 /** A local file's own lyrics tag, when it is timed LRC, read before any source is
@@ -2549,19 +2797,26 @@ export async function takeInPriorityOrder(
   });
   try {
     let lineFallback: ProviderResult | null = null;
+    let stretchedFallback: ProviderResult | null = null;
     let plainFallback: ProviderResult | null = null;
     for (let i = 0; i < starts.length; i++) {
-      if (lazy[i] && (lineFallback || plainFallback)) continue;
+      if (lazy[i] && (lineFallback || stretchedFallback || plainFallback)) continue;
       const job = racing[i] ?? (racing[i] = begin(i));
       // A lazy source runs whenever nothing answered, however late that is.
       const found = lazy[i] ? await job : await Promise.race([job, ceiling]);
       if (!found) continue;
       const timed = found.lines.length > 0;
+      // A studio cut stretched onto a much longer music video yields to any exact-duration
+      // synced provider (e.g. YouTube Captions / LRCLIB), serving as fallback only if none answers.
+      if (timed && found.durationStretched) {
+        stretchedFallback ??= found;
+        continue;
+      }
       if (found.wordSynced || (timed && !prioritizeWordSync)) return { pick: found, settled };
       if (timed) lineFallback ??= found;
       else plainFallback ??= found;
     }
-    return { pick: lineFallback ?? plainFallback, settled };
+    return { pick: lineFallback ?? stretchedFallback ?? plainFallback, settled };
   } finally {
     clearTimeout(timer);
   }

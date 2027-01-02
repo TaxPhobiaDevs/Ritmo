@@ -348,8 +348,8 @@ export function LocalMusicView() {
   /** Plays songs as Local Music (its left-panel row shows them playing). */
   const playLocal = (list: Track[], shuffle = false): void => {
     if (!list.length) return;
-    if (shuffle) usePlayer.setState({ shuffle: true });
-    usePlayer.getState().playQueue(list, shuffle ? Math.floor(Math.random() * list.length) : 0, "__local__");
+    if (shuffle) usePlayer.getState().playShuffled(list, "__local__");
+    else usePlayer.getState().playQueue(list, 0, "__local__");
   };
   /** A folder's options: renaming and removing touch Ritmo's list only, never the disk. */
   const folderMenu =

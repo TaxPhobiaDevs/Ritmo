@@ -61,6 +61,7 @@ import {
   SpRepeat,
   SpRepeatOne,
   SpShuffle,
+  SpSmartShuffle,
   SpVolumeHigh,
   SpVolumeOff,
 } from "../components/SpotifyIcons";
@@ -830,8 +831,13 @@ export function PipApp() {
                       </div>
                     </div>
                   </div>
-                  <IconBtn onClick={() => send({ type: "shuffle" })} active={snap?.shuffle} title="Shuffle" disabled={!track}>
-                    <SpShuffle />
+                  <IconBtn
+                    onClick={() => send({ type: "shuffle" })}
+                    active={snap?.shuffle}
+                    title={snap?.smartShuffle ? "Smart Shuffle" : "Shuffle"}
+                    disabled={!track}
+                  >
+                    {snap?.smartShuffle ? <SpSmartShuffle /> : <SpShuffle />}
                   </IconBtn>
                   <IconBtn onClick={() => send({ type: "prev" })} title="Previous" disabled={!track}>
                     <SpPrev />

@@ -62,6 +62,7 @@ import {
   RefreshCw,
   Repeat2,
   Search,
+  Shuffle,
   SlidersHorizontal,
   SlidersVertical,
   Orbit,
@@ -76,7 +77,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { DOWNLOAD_QUALITY_LABEL, LOUDNESS_LABEL, STREAM_QUALITY_LABEL, useSettings } from "../stores/settings";
+import { DOWNLOAD_QUALITY_LABEL, LOUDNESS_LABEL, SHUFFLE_STYLE_LABEL, SMART_SHUFFLE_VIBE_LABEL, STREAM_QUALITY_LABEL, useSettings } from "../stores/settings";
 import { usePanelLayout } from "../stores/panelLayout";
 import { capabilities, isAndroid, isMobile, isWindows } from "../lib/platform";
 import {
@@ -1030,6 +1031,53 @@ function PlaybackPane() {
           toggle={{ checked: s.skipSilence, onChange: s.setSkipSilence }}
         />
       </Group>
+      <Group title="Shuffle">
+        <Row
+          icon={Shuffle}
+          title="Shuffle mode"
+          note={
+            s.shuffleStyle === "fewer-repeats"
+              ? "Fewer repeats keeps recently played songs and back-to-back artists apart"
+              : "Standard plays your tracks in a purely random order"
+          }
+        >
+          <Choice
+            label="Shuffle mode"
+            value={s.shuffleStyle}
+            options={["fewer-repeats", "standard"] as const}
+            labels={SHUFFLE_STYLE_LABEL}
+            onChange={s.setShuffleStyle}
+          />
+        </Row>
+        <Row
+          icon={Sparkles}
+          title="Include Smart Shuffle in play modes"
+          note="Add a third shuffle state that weaves matching recommendations into your playlists"
+          toggle={{ checked: s.smartShuffleEnabled, onChange: s.setSmartShuffleEnabled }}
+        />
+        <Row
+          icon={Sparkles}
+          title="Smart Shuffle mix"
+          note={
+            s.smartShuffleVibe === "familiar"
+              ? "Closer to your playlist artists, with lighter suggestions (1 in 4)"
+              : s.smartShuffleVibe === "discovery"
+                ? "New artists outside your playlist, woven in more often (1 in 2)"
+                : "Balances familiar playlist vibes with fresh discoveries (1 in 3)"
+          }
+          disabled={!s.smartShuffleEnabled}
+        >
+          <Choice
+            label="Smart Shuffle mix"
+            value={s.smartShuffleVibe}
+            options={["balanced", "familiar", "discovery"] as const}
+            labels={SMART_SHUFFLE_VIBE_LABEL}
+            onChange={(v) => {
+              if (s.smartShuffleEnabled) s.setSmartShuffleVibe(v);
+            }}
+          />
+        </Row>
+      </Group>
       <Group title="Suggestions">
         <Row
           icon={InfinityIcon}
@@ -1393,7 +1441,7 @@ function LyricsPane() {
   const off = !s.syncedLyrics;
   const shift = describeLyricsShift(s.lyricsOffset);
   return (
-    <Group note={off ? "Blur, romanized lyrics and timing work while synced lyrics are on." : undefined}>
+    <Group note={off ? "Blur and timing work while synced lyrics are on." : undefined}>
       <Row icon={ListMusic} title="Synced lyrics" note="Highlight the current line and auto-scroll" toggle={{ checked: s.syncedLyrics, onChange: s.setSyncedLyrics }} />
       <Row
         icon={Droplets}
@@ -1404,8 +1452,8 @@ function LyricsPane() {
       <Row
         icon={Languages}
         title="Romanized lyrics"
-        note="Show a Latin-letters reading under lyrics in other scripts, like Hindi, Telugu or Korean"
-        toggle={{ checked: s.romanizeLyrics, onChange: s.setRomanizeLyrics, disabled: off }}
+        note="Show a Latin-letters reading under lyrics in other scripts, like Japanese, Korean or Hindi"
+        toggle={{ checked: s.romanizeLyrics, onChange: s.setRomanizeLyrics }}
       />
       <Row
         icon={Timer}

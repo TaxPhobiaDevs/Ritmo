@@ -5,7 +5,18 @@ import { persist } from "zustand/middleware";
 // every change — raw writes would hit disk/IPC several times a second.
 import { coalescedStorage } from "../lib/persist";
 import { hash32, seededShuffle } from "../lib/recs/seeded";
+import {
+  pickFreshStartIndex,
+  shuffleTracks,
+  smartShuffleCadence,
+  spliceSmartRecommendations,
+  stripSmartFlag,
+  trackArtistGroup,
+  type ShuffleOptions,
+  type SmartSlotAffinityFn,
+} from "../lib/shuffle";
 import type { Track } from "../types";
+import { useLibrary } from "./library";
 import { useSettings } from "./settings";
 import { inRoom } from "./room";
 
@@ -64,7 +75,35 @@ function autoplayContinues(queue: Track[], repeat: RepeatMode): boolean {
   return useSettings.getState().autoplay && !inRoom() && repeat === "off" && isRadioSeed(last?.id) && !last?.episode;
 }
 
-const randomSeed = (): number => (Math.random() * 2 ** 32) >>> 0;
+/**
+ * Whether Smart Shuffle is eligible for this playback context:
+ * matches Spotify's rule — available on user playlists, Liked Songs,
+ * playlist folders and Downloads, as long as there is at least one
+ * online non-episode track to seed recommendations from (never on albums,
+ * artist pages, editorial playlists, local-only collections, or in Rooms).
+ */
+export function canSmartShuffleContext(playingFrom: string | null, queue: readonly Track[]): boolean {
+  if (inRoom()) return false;
+  if (!useSettings.getState().smartShuffleEnabled) return false;
+  if (!playingFrom) return false;
+  const lib = useLibrary.getState();
+  const eligible =
+    playingFrom === "__liked__" ||
+    playingFrom === "__downloads__" ||
+    lib.playlists.some((p) => p.id === playingFrom) ||
+    lib.folders.some((f) => f.id === playingFrom);
+  if (!eligible) return false;
+  return queue.some((t) => !t.smartShuffle && isRadioSeed(t.id) && !t.episode);
+}
+
+/** Build Spotify shuffle options from current settings and recent listening history. */
+function shuffleOpts(anchor?: Track | null): ShuffleOptions {
+  return {
+    style: useSettings.getState().shuffleStyle,
+    recentHistoryIds: useLibrary.getState().history.map((t) => t.id),
+    anchorArtist: anchor ? trackArtistGroup(anchor) : undefined,
+  };
+}
 
 type QueueShape = { queue: Track[]; index: number; autoplayCount: number };
 
@@ -75,7 +114,18 @@ type QueueShape = { queue: Track[]; index: number; autoplayCount: number };
  */
 function shuffledUpcoming(s: QueueShape): Track[] {
   const end = s.queue.length - autoplayTail(s);
-  return [...s.queue.slice(0, s.index + 1), ...seededShuffle(s.queue.slice(s.index + 1, end), randomSeed()), ...s.queue.slice(end)];
+  const upcoming = s.queue.slice(s.index + 1, end);
+  return [...s.queue.slice(0, s.index + 1), ...shuffleTracks(upcoming, shuffleOpts(s.queue[s.index])), ...s.queue.slice(end)];
+}
+
+/** Strip upcoming Smart Shuffle tracks while keeping played tracks, the playing track and AutoPlay intact. */
+function withoutUpcomingSmart(s: QueueShape): Track[] {
+  const end = s.queue.length - autoplayTail(s);
+  return [
+    ...s.queue.slice(0, s.index + 1),
+    ...s.queue.slice(s.index + 1, end).filter((t) => !t.smartShuffle),
+    ...s.queue.slice(end),
+  ];
 }
 
 /** Your songs' ids from the one at `index` round to the one before it: your order as a cycle read from that song. */
@@ -162,12 +212,15 @@ function inYourOrder(s: QueueShape, order: string[]): Track[] {
  * install that same order.
  */
 export function nextPass(queue: Track[]): Track[] {
-  if (queue.length < 2) return queue;
-  const out = seededShuffle(queue, hash32(queue.map((t) => t.id).join()));
+  // Drop transient Smart Shuffle recommendations on wrap so the new pass gets fresh ones.
+  const own = queue.some((t) => t.smartShuffle) ? queue.filter((t) => !t.smartShuffle) : queue;
+  const base = own.length >= 2 ? own : queue;
+  if (base.length < 2) return base;
+  const out = seededShuffle(base, hash32(base.map((t) => t.id).join()));
   const last = queue[queue.length - 1].id;
   if (out[0].id !== last) return out;
   const k = out.findIndex((t) => t.id !== last);
-  if (k < 0) return queue;
+  if (k < 0) return base;
   [out[0], out[k]] = [out[k], out[0]];
   return out;
 }
@@ -184,6 +237,8 @@ interface PlayerState {
   volume: number;
   muted: boolean;
   shuffle: boolean;
+  /** True when Shuffle is in Spotify's 3rd state (Smart Shuffle: shuffle + inline recommendations). */
+  smartShuffle: boolean;
   repeat: RepeatMode;
   /** bumped whenever the engine should hard-seek to `position` */
   seekNonce: number;
@@ -206,6 +261,8 @@ interface PlayerState {
 
   current(): Track | null;
   playQueue(tracks: Track[], startIndex?: number, from?: string): void;
+  /** Start a collection directly in Shuffle mode, choosing a fresh starting track. */
+  playShuffled(tracks: Track[], from?: string): void;
   playTrack(track: Track): void;
   /** Play an entry already in the queue without rebuilding it. */
   jumpTo(i: number): void;
@@ -225,6 +282,14 @@ interface PlayerState {
   dropAutoplay(): void;
   /** AutoPlay found nothing to continue with: stop where the queue ended. */
   stopAwaiting(): void;
+  /** Splice Smart Shuffle recommendations into upcoming context tracks (~1:3 ratio). */
+  injectSmartTracks(tracks: Track[], slotAffinity?: SmartSlotAffinityFn): number;
+  /** Remove all upcoming Smart Shuffle tracks without interrupting playback. */
+  dropSmartTracks(): void;
+  /** Remove upcoming Smart Shuffle tracks matching a dismissed artist (live queue adaptation). */
+  dropUpcomingSmartByArtist(artistNorm: string): void;
+  /** Promote a Smart Shuffle track into a normal track (after '+' save). */
+  promoteSmartTrack(index: number): void;
   next(manual?: boolean): void;
   /**
    * The audio engine's blend into upNext() finished: move on as next(false)
@@ -264,6 +329,7 @@ export const usePlayer = create<PlayerState>()(
       volume: 0.8,
       muted: false,
       shuffle: false,
+      smartShuffle: false,
       repeat: "off",
       seekNonce: 0,
       error: null,
@@ -282,22 +348,36 @@ export const usePlayer = create<PlayerState>()(
       playQueue(tracks, startIndex = 0, from) {
         if (!tracks.length) return;
         const start = clamp(startIndex, 0, tracks.length - 1);
-        // Shuffled: the chosen song first, the rest in a random order after it.
-        const shuffle = get().shuffle;
+        const cur = get();
+        // Shuffled: the chosen song first, the rest in Spotify-style shuffle order after it.
+        const shuffle = cur.shuffle;
+        const smartShuffle = shuffle && cur.smartShuffle && canSmartShuffleContext(from ?? null, tracks);
+        const rest = [...tracks.slice(0, start), ...tracks.slice(start + 1)];
         set({
-          queue: shuffle
-            ? [tracks[start], ...seededShuffle([...tracks.slice(0, start), ...tracks.slice(start + 1)], randomSeed())]
-            : tracks,
+          queue: shuffle ? [tracks[start], ...shuffleTracks(rest, shuffleOpts(tracks[start]))] : tracks,
           index: shuffle ? 0 : start,
           unshuffled: shuffle ? orderFrom(tracks, start) : null,
+          smartShuffle,
           playing: true,
           position: 0,
           error: null,
           autoplayCount: 0,
           awaitingAutoplay: false,
-          contextId: get().contextId + 1,
+          contextId: cur.contextId + 1,
           playingFrom: from ?? null,
         });
+      },
+
+      playShuffled(tracks, from) {
+        if (!tracks.length) return;
+        const start = pickFreshStartIndex(
+          tracks,
+          useSettings.getState().shuffleStyle,
+          useLibrary.getState().history.map((t) => t.id)
+        );
+        const keepSmart = get().smartShuffle && canSmartShuffleContext(from ?? null, tracks);
+        set({ shuffle: true, smartShuffle: keepSmart });
+        get().playQueue(tracks, start, from);
       },
 
       playTrack(track) {
@@ -322,6 +402,7 @@ export const usePlayer = create<PlayerState>()(
           error: null,
           autoplayCount: 0,
           awaitingAutoplay: false,
+          smartShuffle: false,
           contextId: get().contextId + 1,
           playingFrom: null,
         });
@@ -334,12 +415,14 @@ export const usePlayer = create<PlayerState>()(
 
       addToQueue(tracks, playNext = false) {
         const seenIn = new Set<string>();
-        const list = (Array.isArray(tracks) ? tracks : [tracks]).filter((t) => !seenIn.has(t.id) && seenIn.add(t.id));
+        const list = (Array.isArray(tracks) ? tracks : [tracks])
+          .map(stripSmartFlag)
+          .filter((t) => !seenIn.has(t.id) && seenIn.add(t.id));
         if (!list.length) return 0;
         const { queue, index, awaitingAutoplay, shuffle, unshuffled } = get();
         if (!queue.length) {
           set({
-            queue: shuffle ? [list[0], ...seededShuffle(list.slice(1), randomSeed())] : list,
+            queue: shuffle ? [list[0], ...shuffleTracks(list.slice(1), shuffleOpts(list[0]))] : list,
             unshuffled: shuffle ? list.map((t) => t.id) : null,
             index: 0,
             playing: false,
@@ -483,6 +566,66 @@ export const usePlayer = create<PlayerState>()(
         if (get().awaitingAutoplay) set({ awaitingAutoplay: false, playing: false });
       },
 
+      injectSmartTracks(incoming, slotAffinity) {
+        const s = get();
+        if (!s.shuffle || !s.smartShuffle || !s.queue.length) return 0;
+        const present = new Set(s.queue.slice(s.index).map((t) => t.id));
+        const fresh = incoming.filter((t) => !present.has(t.id) && present.add(t.id));
+        if (!fresh.length) return 0;
+        const tail = autoplayTail(s);
+        const end = s.queue.length - tail;
+        const upcomingOwn = s.queue.slice(s.index + 1, end);
+        const { interval, firstOffset } = smartShuffleCadence(useSettings.getState().smartShuffleVibe);
+        // Count how many non-smart tracks played up to and including index since the last smart track
+        // so we never splice a recommendation immediately after a playing recommendation.
+        let leadingContextCount = 0;
+        if (!s.queue[s.index]?.smartShuffle) {
+          for (let j = s.index; j >= 0 && leadingContextCount < interval; j--) {
+            if (s.queue[j]?.smartShuffle) break;
+            leadingContextCount++;
+          }
+        }
+        const { tracks: merged, inserted } = spliceSmartRecommendations(upcomingOwn, fresh, {
+          interval,
+          firstOffset,
+          leadingContextCount: s.queue[s.index]?.smartShuffle ? 0 : Math.min(leadingContextCount, firstOffset - 1),
+          slotAffinity,
+        });
+        if (!inserted) return 0;
+        set({
+          queue: [...s.queue.slice(0, s.index + 1), ...merged, ...s.queue.slice(end)],
+          autoplayCount: tail,
+        });
+        return inserted;
+      },
+
+      dropSmartTracks() {
+        const s = get();
+        const end = s.queue.length - autoplayTail(s);
+        if (!s.queue.slice(s.index + 1, end).some((t) => t.smartShuffle)) return;
+        set({ queue: withoutUpcomingSmart(s), autoplayCount: autoplayTail(s) });
+      },
+
+      dropUpcomingSmartByArtist(artistNorm) {
+        if (!artistNorm) return;
+        const s = get();
+        const tail = autoplayTail(s);
+        const end = s.queue.length - tail;
+        const upcoming = s.queue.slice(s.index + 1, end);
+        const filtered = upcoming.filter((t) => !(t.smartShuffle && trackArtistGroup(t) === artistNorm));
+        if (filtered.length === upcoming.length) return;
+        set({ queue: [...s.queue.slice(0, s.index + 1), ...filtered, ...s.queue.slice(end)], autoplayCount: tail });
+      },
+
+      promoteSmartTrack(i) {
+        const s = get();
+        const t = s.queue[i];
+        if (!t?.smartShuffle) return;
+        const q = [...s.queue];
+        q[i] = stripSmartFlag(t);
+        set({ queue: q });
+      },
+
       next(manual = false) {
         const s = get();
         if (!s.queue.length) {
@@ -569,14 +712,27 @@ export const usePlayer = create<PlayerState>()(
         const s = get();
         const tail = autoplayTail(s);
         if (!s.shuffle) {
+          // OFF -> SHUFFLE
           set({
             shuffle: true,
+            smartShuffle: false,
             unshuffled: orderFrom(s.queue.slice(0, s.queue.length - tail), s.index),
             queue: shuffledUpcoming(s),
             autoplayCount: tail,
           });
+        } else if (!s.smartShuffle && canSmartShuffleContext(s.playingFrom, s.queue)) {
+          // SHUFFLE -> SMART_SHUFFLE (keep existing shuffled order, let lib/smartShuffle splice recs)
+          set({ smartShuffle: true });
         } else {
-          set({ shuffle: false, unshuffled: null, queue: inYourOrder(s, s.unshuffled ?? []), autoplayCount: tail });
+          // SMART_SHUFFLE -> OFF (or SHUFFLE -> OFF on non-eligible contexts)
+          const cleaned = withoutUpcomingSmart(s);
+          set({
+            shuffle: false,
+            smartShuffle: false,
+            unshuffled: null,
+            queue: inYourOrder({ queue: cleaned, index: s.index, autoplayCount: tail }, s.unshuffled ?? []),
+            autoplayCount: tail,
+          });
         }
       },
 
@@ -614,13 +770,15 @@ export const usePlayer = create<PlayerState>()(
           volume: s.volume,
           muted: s.muted,
           shuffle: s.shuffle,
+          smartShuffle: s.smartShuffle,
           repeat: s.repeat,
           autoplayCount: s.autoplayCount,
           unshuffled: s.unshuffled,
           playingFrom: s.playingFrom,
         }) as unknown as PlayerState,
       merge: (persisted, current) => {
-        const s = { ...current, ...(persisted as Partial<PlayerState>) };
+        const raw = { ...current, ...(persisted as Partial<PlayerState>) };
+        const s = { ...raw, smartShuffle: Boolean(raw.shuffle && raw.smartShuffle) };
         // Saved by a build whose shuffle picked songs at random: shuffle the upcoming songs once.
         if (s.shuffle && Array.isArray(s.queue) && !Array.isArray(s.unshuffled)) {
           return {
@@ -638,7 +796,9 @@ export const usePlayer = create<PlayerState>()(
 // Once AutoPlay's suggestions take over, the queue no longer plays from where
 // it started, for good (a refill later counts the one playing as history).
 usePlayer.subscribe((s) => {
-  if (s.playingFrom !== null && s.index >= s.queue.length - s.autoplayCount) usePlayer.setState({ playingFrom: null });
+  if (s.playingFrom !== null && s.index >= s.queue.length - s.autoplayCount) {
+    usePlayer.setState({ playingFrom: null, smartShuffle: false });
+  }
 });
 
 /** The sidebar row to mark as playing: where the queue started, while it plays. */

@@ -128,6 +128,7 @@ const RENDERER_STORES = new Set([
   "explore-covers",
   "listen-journal",
   "home-engagement",
+  "smart-shuffle-memory",
 ]);
 
 function assertRendererStore(name: unknown): asserts name is string {

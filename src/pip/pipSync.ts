@@ -43,6 +43,7 @@ function buildSnapshot(): PipSnapshot {
     volume: p.volume,
     muted: p.muted,
     shuffle: p.shuffle,
+    smartShuffle: p.smartShuffle,
     repeat: p.repeat,
     liked: track ? lib.liked.some((t) => t.id === track.id) : false,
   };

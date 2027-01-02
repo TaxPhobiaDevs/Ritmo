@@ -10,11 +10,13 @@
  * (see LyricsCenter.tsx), not here.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { BadgeCheck, Heart, Music2, Play, ThumbsDown, X } from "lucide-react";
+import { BadgeCheck, Heart, Minus, Music2, Play, Plus, ThumbsDown, X } from "lucide-react";
 import { autoplayTail, isRadioSeed, shownTrack, usePlayer } from "../stores/player";
 import { useSettings } from "../stores/settings";
 import { useUI, type MenuItem } from "../stores/ui";
 import { dontPlay, useAutoplayInfo } from "../lib/autoplay";
+import { dismissSmartTrack, saveSmartTrack, useSmartShuffleInfo } from "../lib/smartShuffle";
+import { SpSparkle } from "./SpotifyIcons";
 import { confirmClearHistory, historyMenuItems, trackMenuItems } from "../lib/trackActions";
 import { Artwork, Btn, EqBars, IconBtn, Switch } from "./primitives";
 import { RoomAvatar } from "./RoomAvatar";
@@ -46,7 +48,7 @@ interface QueueAuthor {
 }
 
 /** The queue's "Now playing" row — draggable like every other song row. */
-function QueueCurrentRow({ track, addedBy }: { track: Track; addedBy?: QueueAuthor | null }) {
+function QueueCurrentRow({ track, addedBy, queueIndex, inRoom }: { track: Track; addedBy?: QueueAuthor | null; queueIndex: number; inRoom: boolean }) {
   const drag = useDrag({ track });
   // Read here, not in QueuePanel: play/pause then doesn't re-render every queue row.
   const playing = usePlayer((s) => s.playing);
@@ -57,7 +59,7 @@ function QueueCurrentRow({ track, addedBy }: { track: Track; addedBy?: QueueAuth
         e.preventDefault();
         useUI.getState().openContextMenu(e.clientX, e.clientY, trackMenuItems(track));
       }}
-      className={`fit-host flex items-center gap-3 h-14 px-2 rounded-lg bg-ink-hi/[0.14] ${
+      className={`fit-host group flex items-center gap-3 h-14 px-2 rounded-lg bg-ink-hi/[0.14] ${
         drag.dragging ? "opacity-40" : ""
       }`}
     >
@@ -68,6 +70,13 @@ function QueueCurrentRow({ track, addedBy }: { track: Track; addedBy?: QueueAuth
           {playing && <EqBars />}
         </div>
         <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+          {track.smartShuffle && (
+            <Tooltip label="Suggested by Smart Shuffle">
+              <span className="inline-flex shrink-0 text-primary">
+                <SpSparkle className="w-3 h-3" />
+              </span>
+            </Tooltip>
+          )}
           <FitText text={track.artist} className="text-[12px] text-ink-hi/55" />
           {addedBy && (
             <Tooltip label={`Added by ${addedBy.name}`}>
@@ -79,6 +88,36 @@ function QueueCurrentRow({ track, addedBy }: { track: Track; addedBy?: QueueAuth
           )}
         </div>
       </div>
+      {track.smartShuffle && !inRoom && (
+        <div className="flex items-center gap-0.5 shrink-0">
+          <Tooltip label="Add to playlist">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                saveSmartTrack(queueIndex);
+              }}
+              aria-label="Add Smart Shuffle song to playlist"
+              className="p-1.5 rounded-md text-ink-hi/65 hover:text-primary hover:bg-ink-hi/[0.08] transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+          <Tooltip label="Remove recommendation">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                dismissSmartTrack(queueIndex);
+              }}
+              aria-label="Remove Smart Shuffle recommendation"
+              className="p-1.5 rounded-md text-ink-hi/55 hover:text-red-400 hover:bg-ink-hi/[0.08] transition-colors"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
+        </div>
+      )}
     </div>
   );
 }
@@ -148,6 +187,13 @@ function TrackRow({
       <div className="flex-1 min-w-0">
         <FitText text={shortTitle(track.title)} full={track.title} className="text-[13px] font-semibold text-ink-hi" />
         <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+          {track.smartShuffle && (
+            <Tooltip label="Suggested by Smart Shuffle">
+              <span className="inline-flex shrink-0 text-primary">
+                <SpSparkle className="w-3 h-3" />
+              </span>
+            </Tooltip>
+          )}
           <FitText text={track.artist} className="text-[11.5px] text-ink-hi/55" />
           {addedBy && (
             <Tooltip label={`Added by ${addedBy.name}`}>
@@ -245,6 +291,8 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
     };
   };
   const { seedTitle, loading } = useAutoplayInfo();
+  const smartShuffle = usePlayer((s) => s.smartShuffle);
+  const { loading: smartLoading } = useSmartShuffleInfo();
   const liked = useLibrary((s) => s.liked);
   const likedIds = useMemo(() => new Set(liked.map((l) => l.id)), [liked]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -333,6 +381,8 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const rows = [
     ...own.map((t, p) => {
       if (!built(p)) return standIn(stableKey(t.id), p);
+      const qIdx = index + 1 + p;
+      const isSmart = t.smartShuffle === true;
       return (
         <TrackRow
           key={stableKey(t.id)}
@@ -340,18 +390,51 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           addedBy={roomAuthorFor(t)}
           style={sortable.styleFor(p)}
           sortable={allowRoomQueueEdit ? sortable.rowProps(p) : undefined}
-          onPlay={allowRoomSkip ? () => jumpTo(index + 1 + p) : undefined}
+          onPlay={allowRoomSkip ? () => jumpTo(qIdx) : undefined}
           disabledPlayTip={inRoom && !allowRoomSkip ? "Requires skip permission to jump tracks" : undefined}
           disabledRemoveTip={inRoom && !allowRoomQueueEdit ? "Requires queue edit permission" : undefined}
+          actions={
+            isSmart && !inRoom ? (
+              <>
+                <Tooltip label="Add to playlist">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      saveSmartTrack(qIdx);
+                    }}
+                    aria-label="Add Smart Shuffle song to playlist"
+                    className="p-1 rounded-md text-ink-hi/60 hover:text-primary hover:bg-ink-hi/[0.06] transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </Tooltip>
+                <Tooltip label="Remove recommendation">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      useUI.getState().setTintThumb(null);
+                      dismissSmartTrack(qIdx);
+                    }}
+                    aria-label="Remove Smart Shuffle recommendation"
+                    className="p-1 rounded-md text-ink-hi/55 hover:text-red-400 hover:bg-ink-hi/[0.06] transition-colors"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                </Tooltip>
+              </>
+            ) : undefined
+          }
           onRemove={
-            allowRoomQueueEdit
+            allowRoomQueueEdit && !isSmart
               ? () => {
                   // Removing a row shifts the list up under a stationary
                   // pointer — the row now under it never fires mouseenter,
                   // so clear the hover wash here (navigate() does the same
                   // for view changes).
                   useUI.getState().setTintThumb(null);
-                  removeAt(index + 1 + p);
+                  removeAt(qIdx);
                 }
               : undefined
           }
@@ -460,7 +543,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           </div>
           <div className="px-2 pb-2">
             {current ? (
-              <QueueCurrentRow track={current} addedBy={roomAuthorFor(current)} />
+              <QueueCurrentRow track={current} addedBy={roomAuthorFor(current)} queueIndex={index} inRoom={inRoom} />
             ) : (
               <div className="px-3 py-6 text-center text-[13px] text-ink-hi/45">
                 Nothing playing — start a track to see your queue here.
@@ -501,6 +584,12 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
                   </>
                 )}
               </div>
+              {!inRoom && smartShuffle && (
+                <div className="px-2 pb-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-primary/90">
+                  <SpSparkle className={`w-3 h-3 shrink-0 ${smartLoading ? "animate-pulse" : ""}`} />
+                  <span>{smartLoading ? "Smart Shuffle is finding matching songs…" : "Smart Shuffle active · recommendations marked with sparkle"}</span>
+                </div>
+              )}
               {own.length === 0 && suggestions.length === 0 && (
                 <div className="px-2 pb-1 text-[13px] text-ink-hi/45">Your queue is empty.</div>
               )}

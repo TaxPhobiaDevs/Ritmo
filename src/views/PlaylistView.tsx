@@ -7,8 +7,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown, ArrowDownUp, ArrowUp, Disc3, Download, FileDown, HardDrive, Heart, Image as ImageIcon, ImageOff, ImagePlus,
-  ListMusic, ListPlus, Loader2, MoreHorizontal, Play, RotateCw, SearchX, Shuffle, X,
+  ListMusic, ListPlus, Loader2, MoreHorizontal, Play, RotateCw, SearchX, X,
 } from "lucide-react";
+import { SpShuffle, SpSmartShuffle } from "../components/SpotifyIcons";
 import { requireBridge } from "../lib/bridge";
 import { pickSquareImage } from "../lib/imagePick";
 import { upgradeArtwork } from "../lib/artwork";
@@ -40,6 +41,12 @@ import type { Track } from "../types";
 export function PlaylistView({ playlistId }: { playlistId: string }) {
   const playlist = useLibrary((s) => s.playlists.find((p) => p.id === playlistId) ?? null);
   const playQueue = usePlayer((s) => s.playQueue);
+  const playShuffled = usePlayer((s) => s.playShuffled);
+  const toggleShuffle = usePlayer((s) => s.toggleShuffle);
+  const playingFrom = usePlayer((s) => s.playingFrom);
+  const shuffleActive = usePlayer((s) => s.shuffle);
+  const smartShuffleActive = usePlayer((s) => s.smartShuffle);
+  const isThisContext = playingFrom === playlistId;
   const openContextMenu = useUI((s) => s.openContextMenu);
   const toast = useUI((s) => s.toast);
   const rowLight = useRowLight();
@@ -95,8 +102,8 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
   const play = (shuffle: boolean): void => {
     if (!tracks.length) return;
     if (shuffle) {
-      usePlayer.setState({ shuffle: true });
-      playQueue(tracks, Math.floor(Math.random() * tracks.length), playlistId);
+      if (isThisContext) toggleShuffle();
+      else playShuffled(tracks, playlistId);
     } else {
       playQueue(tracks, 0, playlistId);
     }
@@ -188,8 +195,15 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
           <Play className="w-5 h-5 fill-current" />
           Play
         </button>
-        <button type="button" className={HERO_ROUND} aria-label="Shuffle" title="Shuffle" onClick={() => play(true)}>
-          <Shuffle className="w-5 h-5" />
+        <button
+          type="button"
+          className={`${HERO_ROUND} ${isThisContext && shuffleActive ? "!text-primary" : ""}`}
+          aria-label={isThisContext && smartShuffleActive ? "Smart Shuffle" : "Shuffle"}
+          title={isThisContext && smartShuffleActive ? "Smart Shuffle" : isThisContext && shuffleActive ? "Enable Smart Shuffle" : "Shuffle"}
+          aria-pressed={isThisContext && shuffleActive}
+          onClick={() => play(true)}
+        >
+          {isThisContext && smartShuffleActive ? <SpSmartShuffle className="w-5 h-5" /> : <SpShuffle className="w-5 h-5" />}
         </button>
         <button
           type="button"
@@ -213,9 +227,9 @@ export function PlaylistView({ playlistId }: { playlistId: string }) {
 
       <div className="pt-6">
         {tracks.length ? (
-          <div className="relative" onMouseLeave={rowLight.leave}>
+          <div className="relative isolate" onMouseLeave={rowLight.leave}>
             {rowLight.light}
-            <div ref={listRef}>
+            <div ref={listRef} className="relative z-[1]">
               {tracks.map((track, i) => (
                 <div key={rowKey(track.id)} style={sortable.styleFor(i)}>
                   <PlaylistTrackRow
@@ -554,11 +568,10 @@ function PlaylistTrackRow({
 }) {
   const playQueue = usePlayer((s) => s.playQueue);
   const openContextMenu = useUI((s) => s.openContextMenu);
-  const currentId = usePlayer((s) => s.queue[s.index]?.id ?? null);
-  const playing = usePlayer((s) => s.playing);
-  const liked = useLibrary((s) => s.liked.some((t) => t.id === track.id));
+  // Per-row boolean selectors so play/pause and track changes re-render only the 1-2 affected rows.
+  const isCurrent = usePlayer((s) => s.queue[s.index]?.id === track.id);
+  const isPlaying = usePlayer((s) => s.playing && s.queue[s.index]?.id === track.id);
   const drag = useDrag({ track, fromPlaylist: playlist.id });
-  const isCurrent = currentId === track.id;
 
   const openMenu = (x: number, y: number): void => {
     openContextMenu(x, y, playlistMenuItems(playlist, track));
@@ -569,7 +582,7 @@ function PlaylistTrackRow({
       track={track}
       index={index}
       isCurrent={isCurrent}
-      isPlaying={playing}
+      isPlaying={isPlaying}
       lit
       onPlay={() => playQueue(queue, index, playlist.id)}
       onMenu={openMenu}

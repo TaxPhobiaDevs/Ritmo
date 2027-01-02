@@ -267,8 +267,8 @@ export function MatchedPlaylistView({
   const done = !loading && finding === 0;
   const play = (shuffle: boolean): void => {
     if (!matched.length) return;
-    if (shuffle) usePlayer.setState({ shuffle: true });
-    usePlayer.getState().playQueue(matched, shuffle ? Math.floor(Math.random() * matched.length) : 0);
+    if (shuffle) usePlayer.getState().playShuffled(matched);
+    else usePlayer.getState().playQueue(matched, 0);
   };
   const save = (): void => {
     if (playlist) keepImport(playlist, states, playlist.name, from);
@@ -435,7 +435,7 @@ export function MatchedPlaylistView({
         {loading ? (
           <ListSkeleton rows={7} />
         ) : songs.length ? (
-          <div className="relative" onMouseLeave={rowLight.leave}>
+          <div className="relative isolate" onMouseLeave={rowLight.leave}>
             {rowLight.light}
             {songs.map((song, i) => (
               <div key={`${song.spotifyId ?? song.title}-${i}`}>

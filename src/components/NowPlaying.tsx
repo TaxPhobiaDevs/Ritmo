@@ -29,7 +29,7 @@ import { flushSync } from "react-dom";
 import { Airplay, Cast, ChevronDown, Heart, ListPlus, Loader2, MoreHorizontal, Music2, Play, Users } from "lucide-react";
 import { PlayerBar } from "./PlayerBar";
 import { SeekBar } from "./Controls";
-import { SpNext, SpPause, SpPlay, SpPrev, SpRepeat, SpRepeatOne, SpShuffle } from "./SpotifyIcons";
+import { SpNext, SpPause, SpPlay, SpPrev, SpRepeat, SpRepeatOne, SpShuffle, SpSmartShuffle, SpSparkle } from "./SpotifyIcons";
 import { openNativeRoutePicker } from "../lib/audio";
 import { capabilities, isAndroid, isMobile } from "../lib/platform";
 import { useViewport } from "../lib/viewport";
@@ -43,7 +43,7 @@ import { LyricsView } from "./SyncedLyrics";
 import { LyricsTiming } from "./LyricsTiming";
 import { requestLyrics } from "./LyricsCenter";
 import { usePlayer, shownTrack } from "../stores/player";
-import { useLibrary } from "../stores/library";
+import { isTrackLiked, useLibrary } from "../stores/library";
 import { toggleLikeSong } from "../lib/devicePlaylists";
 import { useSettings } from "../stores/settings";
 import { hasBlockingOverlay, useUI } from "../stores/ui";
@@ -391,6 +391,7 @@ export function NowPlaying() {
   const sittingOut = useRoom((s) => s.sittingOut);
   const roomCaps = getMyRoomCapabilities(roomView.state, roomView.me);
   const shuffle = usePlayer((s) => s.shuffle);
+  const smartShuffle = usePlayer((s) => s.smartShuffle);
   const repeat = usePlayer((s) => s.repeat);
   const buffering = usePlayer((s) => s.buffering);
   const togglePlayback = usePlayer((s) => s.toggle);
@@ -476,7 +477,7 @@ export function NowPlaying() {
   const shown = usePlayer(shownTrack);
   const playing = usePlayer((s) => s.playing);
 
-  const liked = useLibrary((s) => (shown ? s.liked.some((t) => t.id === shown.id) : false));
+  const liked = useLibrary((s) => (shown ? isTrackLiked(s.liked, shown.id) : false));
 
   // Appearance switches that shape this view: full-bleed art strengthens the
   // room's artwork presence (the atmosphere is always artwork-driven now),
@@ -492,6 +493,8 @@ export function NowPlaying() {
   // by prefetchLyrics the moment a track starts). No second lyrics pipeline.
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
+  const decodedDuration = usePlayer((s) => (s.duration > 0 ? Math.round(s.duration) : 0));
+  const effectiveDuration = track?.duration ? Math.round(track.duration) : decodedDuration;
   useEffect(() => {
     if (!open || !track) {
       setLyrics(null);
@@ -500,7 +503,7 @@ export function NowPlaying() {
     let cancelled = false;
     setLyrics(null);
     setLyricsLoading(true);
-    void requestLyrics(track).then((r) => {
+    void requestLyrics(track, effectiveDuration).then((r) => {
       if (cancelled) return;
       setLyrics(r ?? null);
       setLyricsLoading(false);
@@ -508,7 +511,7 @@ export function NowPlaying() {
     return () => {
       cancelled = true;
     };
-  }, [track?.id, open]);
+  }, [track?.id, open, effectiveDuration]);
 
   // This song's nudge plus this device's lyrics timing; nothing automatic.
   const lyricsOffset = useLyricsOffset(track?.id);
@@ -654,7 +657,14 @@ export function NowPlaying() {
             <div className={`font-display font-bold tracking-tight text-white truncate ${small ? "text-[19px]" : "text-[22px]"}`}>
               {shortTitle(shown.title)}
             </div>
-            <div className={`text-white/65 truncate mt-0.5 ${small ? "text-[14px]" : "text-[16px]"}`}>{shown.artist}</div>
+            <div className={`text-white/65 truncate mt-0.5 flex items-center gap-1.5 ${small ? "text-[14px]" : "text-[16px]"}`}>
+              {shown.smartShuffle && (
+                <span title="Suggested by Smart Shuffle" className="inline-flex shrink-0 text-primary">
+                  <SpSparkle className="w-3.5 h-3.5" />
+                </span>
+              )}
+              <span className="truncate">{shown.artist}</span>
+            </div>
           </div>
           <button
             type="button"
@@ -686,10 +696,10 @@ export function NowPlaying() {
             onClick={toggleShuffle}
             disabled={roomCaps.inRoom}
             aria-pressed={!roomCaps.inRoom && shuffle}
-            aria-label="Toggle Shuffle"
+            aria-label={smartShuffle ? "Disable Smart Shuffle" : shuffle ? "Toggle Shuffle" : "Enable Shuffle"}
             className={modeButton(!roomCaps.inRoom && shuffle)}
           >
-            <SpShuffle />
+            {!roomCaps.inRoom && smartShuffle ? <SpSmartShuffle /> : <SpShuffle />}
           </button>
           <button
             type="button"

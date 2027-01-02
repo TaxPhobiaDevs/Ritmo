@@ -268,8 +268,7 @@ export function ArtistView({ artistId }: { artistId: string }) {
 
   const shuffle = (): void => {
     if (!top.length) return;
-    usePlayer.setState({ shuffle: true });
-    playQueue(top, Math.floor(Math.random() * top.length), artistId);
+    usePlayer.getState().playShuffled(top, artistId);
   };
 
   const openMore = (x: number, y: number): void => {
