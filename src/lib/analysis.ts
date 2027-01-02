@@ -13,6 +13,8 @@
  * never piles up work.
  */
 
+import { isLinux } from "./platform";
+
 const MAX_CACHE = 400;
 
 async function fetchAudio(trackId: string, localPath?: string, maxBytes = Infinity): Promise<ArrayBuffer | null> {
@@ -450,6 +452,10 @@ export function peekAnalysis(id: string): TrackAnalysis | null {
  * not cached, so a later request retries.
  */
 export function analyseTrack(track: SongRef): Promise<TrackAnalysis | null> {
+  // On Linux WebKitGTK, OfflineAudioContext.decodeAudioData spins up an in-process
+  // GStreamer AudioFileReader that contends with the live PipeWire AudioContext and
+  // can stall the WebKitWebProcess main thread for several seconds.
+  if (isLinux) return Promise.resolve(null);
   const hit = peekAnalysis(track.id);
   if (hit) return Promise.resolve(hit);
   // Only with a known length: the decode is held in memory, and hour-long mixes would cost hundreds of MB.

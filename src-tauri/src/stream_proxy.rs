@@ -556,8 +556,11 @@ fn serve_track_buffer(
         let mut cursor = start as usize;
         let target_end = (end as usize) + 1;
         while cursor < target_end {
-            // Register notification before checking length to avoid missed wakeups.
+            // Register and enable the waiter BEFORE reading `buf.data` so a concurrent
+            // chunk append + `notify_waiters()` cannot be lost and cause a 20s stall.
             let notified = buf.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let slice_opt = {
                 let data = buf.data.read().await;
                 if cursor < data.len() {
@@ -747,22 +750,35 @@ async fn handle_request(
     let pre_identity = format!("{pre_itag}:{pre_clen}");
     let buf_key = format!("{uri_str}|{pre_identity}");
     if let Some(cached_buf) = inner.buffers.lock().await.get(&buf_key) {
-        {
-            let mut served = inner.served.lock().await;
-            if is_mid_song_range(range.as_deref()) {
-                if let Some(before) = served.get(&uri_str) {
-                    if before != &pre_identity {
-                        return Response::builder()
-                            .status(StatusCode::CONFLICT)
-                            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                            .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
-                            .unwrap();
+        let use_cached = if cached_buf.done.load(AtomicOrdering::Acquire) {
+            true
+        } else {
+            match parse_byte_range(range.as_deref(), cached_buf.total_len) {
+                ByteRange::Partial { start, .. } => {
+                    let downloaded = cached_buf.data.read().await.len() as u64;
+                    start <= downloaded.saturating_add(2 * NEXT_RANGE_CHUNK_BYTES)
+                }
+                _ => true,
+            }
+        };
+        if use_cached {
+            {
+                let mut served = inner.served.lock().await;
+                if is_mid_song_range(range.as_deref()) {
+                    if let Some(before) = served.get(&uri_str) {
+                        if before != &pre_identity {
+                            return Response::builder()
+                                .status(StatusCode::CONFLICT)
+                                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+                                .unwrap();
+                        }
                     }
                 }
+                served.insert(uri_str, pre_identity);
             }
-            served.insert(uri_str, pre_identity);
+            return serve_track_buffer(cached_buf, range.as_deref(), head_only);
         }
-        return serve_track_buffer(cached_buf, range.as_deref(), head_only);
     }
 
     // Use a bounded initial Range (0..256KB) for open-start requests on known-size tracks so
@@ -1488,5 +1504,40 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn track_buffer_forward_seek_receives_delayed_chunk_without_lost_wakeup() {
+        let total_len: u64 = 320 * 1024;
+        let payload: Vec<u8> = (0..total_len as usize).map(|i| (i % 251) as u8).collect();
+        let buf = Arc::new(TrackBuffer {
+            content_type: "audio/mp4".to_string(),
+            total_len,
+            data: RwLock::new(payload[..64 * 1024].to_vec()),
+            done: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            notify: Notify::new(),
+        });
+
+        let writer_buf = Arc::clone(&buf);
+        let writer_payload = payload.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            {
+                let mut data = writer_buf.data.write().await;
+                data.extend_from_slice(&writer_payload[64 * 1024..]);
+            }
+            writer_buf.done.store(true, AtomicOrdering::Release);
+            writer_buf.notify.notify_waiters();
+        });
+
+        let res = serve_track_buffer(buf, Some("bytes=200000-200999"), false);
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        let collected = tokio::time::timeout(Duration::from_secs(2), res.into_body().collect())
+            .await
+            .expect("forward seek must not stall on lost notify wakeup")
+            .unwrap()
+            .to_bytes();
+        assert_eq!(collected.as_ref(), &payload[200_000..=200_999]);
     }
 }

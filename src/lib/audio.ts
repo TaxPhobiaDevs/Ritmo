@@ -39,6 +39,7 @@ import type {
 } from "./audio-driver";
 import { createWebAudioDeckDriver } from "./audio-driver-web";
 import { createIosAudioDeckDriver } from "./audio-driver-ios";
+import { createLinuxAudioDeckDriver } from "./audio-driver-linux";
 import {
   clampPlaybackPosition,
   DURATION_MISMATCH_WARN_SEC,
@@ -978,10 +979,19 @@ function isMobileRuntime(): boolean {
   return /iPhone|iPod|iPad|Android/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
 
+function isLinuxDesktopRuntime(): boolean {
+  if (typeof window === "undefined") return false;
+  const plat = window.ritmo?.platform || window.__RITMO_RUNTIME__?.platform || "";
+  return plat === "linux";
+}
+
 function selectDefaultDriver(): AudioDeckDriver {
   const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   if (isMobileRuntime() && inTauri) {
     return createIosAudioDeckDriver();
+  }
+  if (isLinuxDesktopRuntime() && inTauri) {
+    return createLinuxAudioDeckDriver({ eqBands: EQ_BANDS });
   }
   return createWebAudioDeckDriver({ eqBands: EQ_BANDS });
 }

@@ -25,13 +25,12 @@
  * motion) is untouched.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { flushSync } from "react-dom";
 import { Airplay, Cast, ChevronDown, Heart, ListPlus, Loader2, MoreHorizontal, Music2, Play, Users } from "lucide-react";
 import { PlayerBar } from "./PlayerBar";
 import { SeekBar } from "./Controls";
 import { SpNext, SpPause, SpPlay, SpPrev, SpRepeat, SpRepeatOne, SpShuffle, SpSmartShuffle, SpSparkle } from "./SpotifyIcons";
 import { openNativeRoutePicker } from "../lib/audio";
-import { capabilities, isAndroid, isMobile } from "../lib/platform";
+import { capabilities, isAndroid, isLinux, isMobile } from "../lib/platform";
 import { useViewport } from "../lib/viewport";
 import { attachEdgeSwipeBack, triggerLightHaptic } from "../lib/edgeSwipeBack";
 import { trackMenuItems } from "../lib/trackActions";
@@ -104,7 +103,7 @@ function FsBackdropLayer({
           scale(1.4) on a 100px blur: a box 40% bigger, and the blur 1.4× as wide on screen), and the
           legibility scrim, lightened so the artwork's own colours carry the room. */}
       <DitherGlow
-        className="absolute -inset-[20%]"
+        className="fs-backdrop-art absolute -inset-[20%]"
         clip="parent"
         spec={{
           ...(artwork && !legacy ? { src: upgradeArtwork(artwork, compact ? 600 : 1200), blur: compact ? 64 : 140 } : { blur: 0 }),
@@ -224,7 +223,9 @@ function FsBackdrop({
             videoClassName={
               boost
                 ? "scale-[1.05] brightness-[0.86] saturate-[1.3]"
-                : "scale-[1.14] blur-[20px] brightness-[0.84] saturate-[1.4]"
+                : isLinux
+                  ? "scale-[1.08] brightness-[0.78] saturate-[1.25]"
+                  : "scale-[1.14] blur-[20px] brightness-[0.84] saturate-[1.4]"
             }
           />
           <div
@@ -350,15 +351,24 @@ function FsLyrics({
       // Half a pixel, so a glide moves the line every frame instead of in steps.
       setAnchor((prev) => (Math.abs(prev - next) * p.height > 0.5 ? next : prev));
     };
+    let raf = 0;
+    const scheduleMeasure = (): void => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
     measure();
-    const ro = new ResizeObserver(() => flushSync(measure));
+    const ro = new ResizeObserver(scheduleMeasure);
     if (artRef.current) ro.observe(artRef.current);
     if (panelRef.current) ro.observe(panelRef.current);
-    window.addEventListener("resize", measure);
-    const settles = [60, 400].map((ms) => window.setTimeout(measure, ms));
+    window.addEventListener("resize", scheduleMeasure);
+    const settles = [60, 250, 600].map((ms) => window.setTimeout(measure, ms));
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", measure);
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener("resize", scheduleMeasure);
       settles.forEach((t) => window.clearTimeout(t));
     };
   }, [artRef, trackId]);

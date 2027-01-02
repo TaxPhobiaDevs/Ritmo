@@ -1,6 +1,6 @@
 [package]
 name = "ritmo"
-version = "2.3.0"
+version = "2.3.1"
 description = "Ritmo — Tauri v2 cross-platform music player"
 authors = ["Ritmo"]
 homepage = "https://github.com/TaxPhobiaDevs/Ritmo"
@@ -75,3 +75,4 @@ libc = "0.2"
 open = "5"
 keyring = { version = "3", features = ["async-secret-service", "crypto-rust", "tokio"] }
 arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+gstreamer = "0.25"

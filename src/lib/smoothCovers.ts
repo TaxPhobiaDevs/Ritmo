@@ -9,6 +9,7 @@
  */
 import { create } from "zustand";
 import { smoothSleeves } from "./artwork";
+import { isLinux } from "./platform";
 import { APPLE_SLEEVE, DOWNLOADS_COVER, LIKED_COVER, LOCAL_COVER, REPLAY_COVER, SPACE_COVER, SPOTIFY_SLEEVE } from "./libraryCovers";
 
 /** Device pixels a side: the biggest a sleeve shows (a stack in a collection, at 2×) and then some. */
@@ -56,7 +57,7 @@ async function smooth(url: string): Promise<string | null> {
 let started = false;
 /** Makes the sleeves (once a session); safe to call again. */
 export function prepareSmoothCovers(): void {
-  if (started || typeof document === "undefined") return;
+  if (started || typeof document === "undefined" || isLinux) return;
   started = true;
   if (typeof window !== "undefined") {
     window.addEventListener(
@@ -72,7 +73,8 @@ export function prepareSmoothCovers(): void {
     for (const url of [SPOTIFY_SLEEVE, APPLE_SLEEVE, SPACE_COVER, LIKED_COVER, REPLAY_COVER, DOWNLOADS_COVER, LOCAL_COVER]) {
       try {
         const blob = await smooth(url);
-        if (blob) smoothSleeves.set(url, blob);
+        if (!blob) break;
+        smoothSleeves.set(url, blob);
       } catch {
         /* the SVG stays */
       }

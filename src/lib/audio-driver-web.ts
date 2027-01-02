@@ -35,7 +35,7 @@ function calcPeakDb(ctx: BaseAudioContext, bands: readonly number[], gains: numb
 }
 
 /**
- * Three faults of WebKitGTK's player (Linux), all reproducible with a bare <audio> element:
+ * Five faults of WebKitGTK's player (Linux), all reproducible with a bare <audio> element:
  * - A position set before the file's metadata is in leaves mp3 and opus stuck there: "playing", clock
  *   still, no sound. So it's held back until the metadata arrives.
  * - Played again after its end, an element fires "waiting" and never "canplay", though it plays. So once
@@ -43,22 +43,171 @@ function calcPeakDb(ctx: BaseAudioContext, bands: readonly number[], gains: numb
  * - GStreamer's playbin3/pipewiresink can ignore or reset volume changes set before pipeline readiness
  *   (and ignores el.volume entirely once createMediaElementSource is attached). Volume is therefore
  *   driven through per-deck Web Audio GainNodes on Linux, with a fallback re-apply on metadata/playing.
+ * - Forward seeks on playbin3 + MediaElementAudioSourceNode can occasionally deadlock silently (clock
+ *   frozen while `!paused`, no `error` event). A watchdog nudges playback once and then emits `error`
+ *   so the audio engine cleanly reloads at the target offset.
+ * - Once createMediaElementSource is attached, WebKitGTK's AudioSourceProviderGStreamer inserts a 1.0s
+ *   GStreamer queue ahead of its appsink, so el.currentTime reports the queue's write head (~1.0s ahead
+ *   of audible output, and shifting unpredictably whenever AudioContext drains the queue during pause or
+ *   rate changes). We track the FIFO read head against AudioContext.currentTime and outputLatency so
+ *   deck.currentTime matches the audio actually reaching the speakers.
  */
+const DEFAULT_LINUX_SEEK_STALL_MS = 3500;
+const LINUX_FIFO_MAX_LEAD_SEC = 1.35;
+const LINUX_MAX_OUTPUT_LATENCY_SEC = 0.5;
+
 function steadyWebKitGtk(
   el: HTMLAudioElement,
   usesGainNode: () => boolean,
+  getContext: () => AudioContext | null,
+  onStuckNudge: () => void,
+  seekStallMs = DEFAULT_LINUX_SEEK_STALL_MS,
 ): {
-  at(): number | null;
+  currentTime(): number;
   drop(): void;
   seek(t: number): void;
+  onBeforePlay(): void;
+  onBeforeSuspend(): void;
+  onRateChange(nextRate: number): void;
   rememberFallbackVolume(v: number | null): void;
 } {
   let held: number | null = null;
   let waitingAt: number | null = null;
   let fallbackVol: number | null = null;
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  let stallTarget: number | null = null;
+  let stallStartPos = 0;
+  let stallAttempts = 0;
+
+  // AudioSourceProviderGStreamer FIFO read-head tracker (active when routed via Web Audio).
+  let readHead = 0;
+  let anchorPos = 0;
+  let lastCtxT = 0;
+  let trackedRate = el.playbackRate || 1;
+  let armedStart = true;
+  let armTimer: ReturnType<typeof setInterval> | null = null;
+  let pausedSnapshot: number | null = null;
+
+  const stopArmTimer = (): void => {
+    if (armTimer !== null) {
+      clearInterval(armTimer);
+      armTimer = null;
+    }
+  };
+
+  const stepClock = (): number => {
+    const w = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+    const ctx = usesGainNode() ? getContext() : null;
+    if (!ctx) return w;
+    const nowCtx = Number.isFinite(ctx.currentTime) ? ctx.currentTime : lastCtxT;
+    const dCtx = Math.max(0, nowCtx - lastCtxT);
+    lastCtxT = nowCtx;
+
+    if (armedStart) {
+      if (!el.seeking && w > anchorPos + 0.005) {
+        armedStart = false;
+        stopArmTimer();
+      }
+      return readHead;
+    }
+
+    if (ctx.state === "running" && dCtx > 0 && readHead < w) {
+      readHead = Math.min(w, readHead + dCtx * trackedRate);
+    }
+    if (readHead > w) readHead = w;
+    const maxLead = LINUX_FIFO_MAX_LEAD_SEC * trackedRate;
+    if (w - readHead > maxLead) {
+      readHead = w - maxLead;
+    }
+    return readHead;
+  };
+
+  const startArmTimer = (): void => {
+    if (armTimer !== null || !armedStart || !usesGainNode() || !getContext()) return;
+    if (!el.src || el.paused || el.ended) return;
+    let ticks = 0;
+    armTimer = setInterval(() => {
+      ticks += 1;
+      stepClock();
+      if (!armedStart || !el.src || el.paused || el.ended || ticks >= 200) stopArmTimer();
+    }, 16);
+    (armTimer as unknown as { unref?: () => void }).unref?.();
+  };
+
+  const resetClock = (pos: number, keepPausedSnapshot: boolean, allowArmTimer = false): void => {
+    const safe = Number.isFinite(pos) ? Math.max(0, pos) : 0;
+    readHead = safe;
+    anchorPos = safe;
+    trackedRate = el.playbackRate || 1;
+    const ctx = getContext();
+    lastCtxT = ctx && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    armedStart = true;
+    pausedSnapshot = keepPausedSnapshot && el.paused ? safe : null;
+    stopArmTimer();
+    if (allowArmTimer && !el.paused && usesGainNode() && ctx) startArmTimer();
+  };
+
+  const clearStall = (): void => {
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+    stallTarget = null;
+    stallAttempts = 0;
+  };
+
+  const scheduleStallCheck = (): void => {
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      stallTimer = null;
+      if (stallTarget === null || el.paused || el.ended || !el.src) {
+        clearStall();
+        return;
+      }
+      if (!el.seeking && el.currentTime > stallStartPos + 0.15) {
+        clearStall();
+        return;
+      }
+      if (stallAttempts === 0) {
+        stallAttempts = 1;
+        const target = stallTarget;
+        onStuckNudge();
+        try {
+          el.currentTime = target;
+        } catch {
+          /* ignore */
+        }
+        resetClock(target, false, true);
+        stallStartPos = el.currentTime;
+        if (typeof el.play === "function") {
+          void el.play().catch(() => undefined);
+        }
+        scheduleStallCheck();
+        return;
+      }
+      clearStall();
+      el.dispatchEvent(new Event("error"));
+    }, seekStallMs);
+  };
+
+  const armStall = (target: number): void => {
+    clearStall();
+    if (el.paused || el.ended || !el.src || !(seekStallMs > 0)) return;
+    stallTarget = target;
+    stallStartPos = el.currentTime;
+    stallAttempts = 0;
+    scheduleStallCheck();
+  };
+
+  let reapplyingVol = false;
   const reapplyFallbackVolume = (): void => {
-    if (!usesGainNode() && fallbackVol !== null && el.volume !== fallbackVol) {
+    if (reapplyingVol || usesGainNode() || fallbackVol === null) return;
+    if (Math.abs(el.volume - fallbackVol) <= 1e-3) return;
+    reapplyingVol = true;
+    try {
       el.volume = fallbackVol;
+    } finally {
+      reapplyingVol = false;
     }
   };
   el.addEventListener("loadedmetadata", () => {
@@ -67,37 +216,117 @@ function steadyWebKitGtk(
     const t = held;
     held = null;
     el.currentTime = t;
+    resetClock(t, true, true);
+    armStall(t);
   });
   const settled = (): void => {
     waitingAt = null;
   };
-  el.addEventListener("emptied", settled);
-  el.addEventListener("canplay", settled);
+  el.addEventListener("emptied", () => {
+    settled();
+    clearStall();
+    resetClock(0, false);
+  });
+  el.addEventListener("pause", () => {
+    clearStall();
+    if (usesGainNode() && getContext()) {
+      stepClock();
+      pausedSnapshot = readHead;
+    }
+    stopArmTimer();
+  });
+  el.addEventListener("ended", () => {
+    clearStall();
+    stopArmTimer();
+  });
+  el.addEventListener("canplay", () => {
+    settled();
+    reapplyFallbackVolume();
+  });
+  el.addEventListener("volumechange", reapplyFallbackVolume);
   el.addEventListener("playing", () => {
     settled();
     reapplyFallbackVolume();
+    pausedSnapshot = null;
+    stepClock();
+    if (armedStart) startArmTimer();
   });
   const waiting = (): void => {
     waitingAt = el.currentTime;
   };
   el.addEventListener("waiting", waiting);
+  el.addEventListener("stalled", () => {
+    if (stallTarget === null && !el.paused && !el.ended && el.src) {
+      armStall(el.currentTime);
+    }
+  });
   el.addEventListener("seeking", () => {
     if (waitingAt !== null) waiting();
+    resetClock(el.currentTime, true, true);
+  });
+  el.addEventListener("seeked", () => {
+    stepClock();
+    if (armedStart && !el.paused) startArmTimer();
+  });
+  el.addEventListener("ratechange", () => {
+    stepClock();
+    if (armedStart && !el.paused) startArmTimer();
   });
   el.addEventListener("timeupdate", () => {
+    stepClock();
     if (waitingAt !== null && el.currentTime > waitingAt + 0.2) el.dispatchEvent(new Event("canplay"));
+    if (stallTarget !== null && !el.seeking && el.currentTime > stallStartPos + 0.15) clearStall();
   });
   return {
-    at: () => held,
+    currentTime() {
+      if (held !== null) return held;
+      const ctx = usesGainNode() ? getContext() : null;
+      if (!ctx || el.ended) return el.currentTime;
+      stepClock();
+      if (el.paused && pausedSnapshot !== null) return pausedSnapshot;
+      const outLat = Number.isFinite(ctx.outputLatency)
+        ? Math.min(LINUX_MAX_OUTPUT_LATENCY_SEC, Math.max(0, ctx.outputLatency))
+        : 0;
+      return Math.max(anchorPos, readHead - outLat * trackedRate);
+    },
     drop() {
       held = null;
+      clearStall();
+      resetClock(0, false);
     },
     seek(t) {
-      if (el.readyState < 1) held = t;
-      else {
+      if (el.readyState < 1) {
+        held = t;
+        clearStall();
+        resetClock(t, true);
+      } else {
         held = null;
         el.currentTime = t;
+        resetClock(t, true);
+        armStall(t);
       }
+    },
+    onBeforePlay() {
+      stepClock();
+      pausedSnapshot = null;
+      if (armedStart) startArmTimer();
+    },
+    onBeforeSuspend() {
+      if (usesGainNode() && getContext()) stepClock();
+    },
+    onRateChange(nextRate) {
+      const next = Number.isFinite(nextRate) && nextRate > 0 ? nextRate : 1;
+      if (next === trackedRate) return;
+      if (usesGainNode() && getContext()) {
+        stepClock();
+        // Changing playbackRate while playing triggers an internal GStreamer flushing seek
+        // from the current write head, discarding the queued FIFO and refilling at the new rate.
+        if (!el.paused && el.readyState >= 1) {
+          const w = Number.isFinite(el.currentTime) ? el.currentTime : readHead;
+          resetClock(w, false, true);
+        }
+      }
+      trackedRate = next;
     },
     rememberFallbackVolume(v) {
       fallbackVol = v;
@@ -111,13 +340,16 @@ interface DeckVolumeBinding {
   beforePlay(id: 0 | 1): void;
   afterPause(id: 0 | 1): void;
   usesGainNode(): boolean;
+  getContext(): AudioContext | null;
+  registerSuspendHook(id: 0 | 1, hook: () => void): void;
 }
 
-function wrapElement(id: 0 | 1, el: HTMLAudioElement, binding: DeckVolumeBinding): AudioDeckHandle {
+function wrapElement(id: 0 | 1, el: HTMLAudioElement, binding: DeckVolumeBinding, seekStallMs?: number): AudioDeckHandle {
   const gtk =
     typeof window !== "undefined" && window.ritmo?.platform === "linux"
-      ? steadyWebKitGtk(el, binding.usesGainNode)
+      ? steadyWebKitGtk(el, binding.usesGainNode, binding.getContext, () => binding.beforePlay(id), seekStallMs)
       : null;
+  if (gtk) binding.registerSuspendHook(id, gtk.onBeforeSuspend);
   return {
     id,
     get src(): string {
@@ -138,7 +370,7 @@ function wrapElement(id: 0 | 1, el: HTMLAudioElement, binding: DeckVolumeBinding
       else gtk?.rememberFallbackVolume(null);
     },
     get currentTime(): number {
-      return gtk?.at() ?? el.currentTime;
+      return gtk ? gtk.currentTime() : el.currentTime;
     },
     set currentTime(t: number) {
       if (gtk) gtk.seek(t);
@@ -151,6 +383,7 @@ function wrapElement(id: 0 | 1, el: HTMLAudioElement, binding: DeckVolumeBinding
       return el.playbackRate;
     },
     set playbackRate(rate: number) {
+      gtk?.onRateChange(rate);
       try {
         el.playbackRate = rate;
         // Chromium honours pitch preservation separately; keep speech/music natural.
@@ -187,6 +420,7 @@ function wrapElement(id: 0 | 1, el: HTMLAudioElement, binding: DeckVolumeBinding
     },
     play(): Promise<void> {
       binding.beforePlay(id);
+      gtk?.onBeforePlay();
       return el.play();
     },
     pause(): void {
@@ -215,8 +449,9 @@ function wrapElement(id: 0 | 1, el: HTMLAudioElement, binding: DeckVolumeBinding
   };
 }
 
-export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] }): AudioDeckDriver {
+export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[]; seekStallMs?: number }): AudioDeckDriver {
   const eqBands = opts?.eqBands ?? DEFAULT_EQ_BANDS;
+  const seekStallMs = opts?.seekStallMs;
   const isLinuxWebKit = typeof window !== "undefined" && window.ritmo?.platform === "linux";
 
   const mk = (): HTMLAudioElement => {
@@ -230,6 +465,7 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
   };
   const elements: [HTMLAudioElement, HTMLAudioElement] = [mk(), mk()];
   const deckVolumes: [number, number] = [1, 1];
+  const appliedDeckGains: [number, number] = [Number.NaN, Number.NaN];
   const playingDecks: [boolean, boolean] = [false, false];
 
   let eqCtx: AudioContext | null = null;
@@ -250,7 +486,9 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
     }
   };
 
-  const applyGainValue = (gainNode: GainNode, value: number): void => {
+  const applyGainValue = (id: 0 | 1, gainNode: GainNode, value: number, force = false): void => {
+    if (!force && Math.abs(appliedDeckGains[id] - value) < 1e-6) return;
+    appliedDeckGains[id] = value;
     const param = gainNode.gain;
     if (eqCtx && eqCtx.state === "running" && typeof param.setTargetAtTime === "function") {
       const t = eqCtx.currentTime;
@@ -297,23 +535,26 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
   };
 
   /**
-   * Builds the shared Web Audio graph. On Linux, per-deck GainNodes own volume so
-   * playback never depends on WebKitGTK/GStreamer's broken playbin3/pipewiresink
-   * stream-volume or MediaElementAudioSourceNode volume passthrough.
+   * Builds the shared Web Audio graph lazily when EQ is enabled.
+   * On Linux, native HTMLAudioElement playback (GStreamer playbin3 -> PipeWire at native 48 kHz)
+   * is kept when EQ is off to avoid WebKitGTK's WebAudio 44.1 kHz double-resampling, micro-underrun
+   * crackles, and 1 s AudioSourceProviderGStreamer FIFO offset. Once EQ is enabled, per-deck
+   * GainNodes own volume (since createMediaElementSource bypasses el.volume on WebKitGTK) and
+   * latencyHint "balanced" avoids "interactive"'s 15 ms PipeWire buffer starvation.
    */
   const ensureGraph = (wantEq: boolean, makeupCancelDb = 0): boolean => {
     if (typeof AudioContext === "undefined") return false;
     if (!eqCtx) {
       try {
-        // "interactive" keeps WebKitGTK's GStreamer AudioDestination ring buffer small (~10-30ms);
-        // "playback" allocates a 1-2s ring buffer that delays play, pause, and volume changes.
-        const ctx = isLinuxWebKit ? new AudioContext({ latencyHint: "interactive" }) : new AudioContext();
+        const ctx = isLinuxWebKit ? new AudioContext({ latencyHint: "balanced" }) : new AudioContext();
         eqCtx = ctx;
         if (isLinuxWebKit) {
           const g0 = ctx.createGain();
           const g1 = ctx.createGain();
           g0.gain.value = deckVolumes[0];
           g1.gain.value = deckVolumes[1];
+          appliedDeckGains[0] = deckVolumes[0];
+          appliedDeckGains[1] = deckVolumes[1];
           deckGains = [g0, g1];
           ctx.createMediaElementSource(elements[0]).connect(g0);
           ctx.createMediaElementSource(elements[1]).connect(g1);
@@ -378,6 +619,8 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
     return true;
   };
 
+  const suspendHooks: [(() => void) | null, (() => void) | null] = [null, null];
+
   const binding: DeckVolumeBinding = {
     get(id, el) {
       if (isLinuxWebKit && deckGains) return deckVolumes[id];
@@ -386,25 +629,25 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
     set(id, el, v) {
       deckVolumes[id] = v;
       if (isLinuxWebKit && deckGains) {
-        applyGainValue(deckGains[id], v);
+        applyGainValue(id, deckGains[id], v);
         if (el.volume !== 1) el.volume = 1;
-      } else {
+      } else if (!isLinuxWebKit || Math.abs(el.volume - v) > 1e-4) {
         el.volume = v;
       }
     },
     beforePlay(id) {
       playingDecks[id] = true;
-      if (!isLinuxWebKit) return;
+      if (!isLinuxWebKit || !eqCtx) return;
       cancelPendingSuspend();
-      ensureGraph(false);
-      if (deckGains) applyGainValue(deckGains[id], deckVolumes[id]);
-      if (eqCtx?.state === "suspended") void eqCtx.resume().catch(() => undefined);
+      if (deckGains) applyGainValue(id, deckGains[id], deckVolumes[id], true);
+      if (eqCtx.state === "suspended") void eqCtx.resume().catch(() => undefined);
     },
     afterPause(id) {
       playingDecks[id] = false;
-      if (!isLinuxWebKit) return;
-      if (deckGains && eqCtx) {
+      if (!isLinuxWebKit || !eqCtx) return;
+      if (deckGains) {
         // Short micro-ramp (~6ms) silences audio immediately without a DC step click/pop.
+        appliedDeckGains[id] = 0;
         const param = deckGains[id].gain;
         const t = eqCtx.currentTime;
         if (typeof param.cancelScheduledValues === "function") param.cancelScheduledValues(t);
@@ -423,6 +666,8 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
         suspendTimer = setTimeout(() => {
           suspendTimer = null;
           if (!playingDecks[0] && !playingDecks[1] && eqCtx?.state === "running") {
+            suspendHooks[0]?.();
+            suspendHooks[1]?.();
             void eqCtx.suspend().catch(() => undefined);
           }
         }, 350);
@@ -431,11 +676,17 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
     usesGainNode() {
       return isLinuxWebKit && deckGains !== null;
     },
+    getContext() {
+      return eqCtx;
+    },
+    registerSuspendHook(id, hook) {
+      suspendHooks[id] = hook;
+    },
   };
 
   const decks: [AudioDeckHandle, AudioDeckHandle] = [
-    wrapElement(0, elements[0], binding),
-    wrapElement(1, elements[1], binding),
+    wrapElement(0, elements[0], binding, seekStallMs),
+    wrapElement(1, elements[1], binding, seekStallMs),
   ];
 
   return {
@@ -478,6 +729,7 @@ export function createWebAudioDeckDriver(opts?: { eqBands?: readonly number[] })
     },
 
     dispose(): void {
+      cancelPendingSuspend();
       for (const d of decks) d.clearSource();
       if (eqCtx) {
         void eqCtx.close().catch(() => undefined);

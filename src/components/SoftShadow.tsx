@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState } from "react";
 import { holdPicture, shadowPicture, type ShadowPicture } from "../lib/softShadow";
 import { DitherGlow } from "./DitherGlow";
-import type { Rgb, Shadow } from "../lib/ditherGlow";
+import { ditherGlowSupported, type Rgb, type Shadow } from "../lib/ditherGlow";
 
 /** A floating sheet's shadow (surfaces.css .surface-sheet / .glass-strong): dialogs and modals. */
 export const SHEET_SHADOW = [{ x: 0, y: 24, blur: 64, spread: -16, alpha: 0.75 }];
@@ -32,6 +32,7 @@ interface Props {
 }
 
 export function SoftShadow(props: Props) {
+  if (!ditherGlowSupported()) return null;
   return props.color ? <GlowShadow {...props} color={props.color} /> : <PictureShadow {...props} />;
 }
 

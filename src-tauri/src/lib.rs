@@ -7,6 +7,8 @@ pub mod discord_rpc;
 pub mod external;
 pub mod files;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod linux_audio;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod linux_log;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod media;
@@ -40,6 +42,8 @@ use crate::deeplink::DeepLinkState;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::discord_rpc::DiscordRpcManager;
 use crate::files::FilesState;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::linux_audio::LinuxAudioManager;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::media::MediaControlsManager;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -89,6 +93,8 @@ pub struct AppState {
     pub updater: Arc<UpdaterManager>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub discord: Arc<DiscordRpcManager>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub linux_audio: Arc<LinuxAudioManager>,
 }
 
 impl AppState {
@@ -358,8 +364,18 @@ pub fn run() {
             discord_rpc::discord_rpc_reconnect,
             discord_rpc::discord_rpc_reply_join_request,
             discord_rpc::discord_rpc_take_pending_join,
-            // Linux diagnostic log (no-op elsewhere)
+            // Linux diagnostic log & native GStreamer audio engine (no-op elsewhere)
             linux_log::linux_log_error,
+            linux_audio::linux_audio_load,
+            linux_audio::linux_audio_play,
+            linux_audio::linux_audio_pause,
+            linux_audio::linux_audio_seek,
+            linux_audio::linux_audio_set_volume,
+            linux_audio::linux_audio_set_rate,
+            linux_audio::linux_audio_clear,
+            linux_audio::linux_audio_set_eq,
+            linux_audio::linux_audio_set_headroom,
+            linux_audio::linux_audio_set_sink,
         ])
         .setup(|app| {
             linux_log::init(&app.package_info().version.to_string());
@@ -378,6 +394,7 @@ pub fn run() {
             let media_mgr = MediaControlsManager::new(handle.clone());
             let updater_mgr = UpdaterManager::new(app.package_info().version.to_string(), updater_plugin_ready);
             let discord_mgr = DiscordRpcManager::new(handle.clone());
+            let linux_audio_mgr = LinuxAudioManager::new(handle.clone());
 
             let state = AppState {
                 sidecar: Arc::clone(&sidecar),
@@ -391,6 +408,7 @@ pub fn run() {
                 deeplink: DeepLinkState::default(),
                 updater: Arc::clone(&updater_mgr),
                 discord: Arc::clone(&discord_mgr),
+                linux_audio: Arc::clone(&linux_audio_mgr),
             };
             app.manage(state);
 
@@ -466,6 +484,7 @@ pub fn run() {
         tauri::RunEvent::Exit => {
             let st = app_handle.state::<AppState>();
             st.window.quitting.store(true, Ordering::SeqCst);
+            st.linux_audio.shutdown();
             st.discord.shutdown();
             let sidecar = Arc::clone(&st.sidecar);
             let media = Arc::clone(&st.media);

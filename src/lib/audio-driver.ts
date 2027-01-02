@@ -109,7 +109,7 @@ export interface AudioDeckHandle {
 }
 
 export interface AudioDeckDriver {
-  readonly kind: "web" | "ios" | "mock";
+  readonly kind: "web" | "ios" | "linux" | "mock";
   readonly decks: readonly [AudioDeckHandle, AudioDeckHandle];
   applyEq(cfg: EqConfig): void;
   applyHeadroom(headroomDbValue: number, makeupCancelDb: number): void;

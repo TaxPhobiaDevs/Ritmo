@@ -260,3 +260,42 @@ test("Linux 3D onboarding cylinder avoids mask-image on perspective host and ava
   assert.match(css, /html\.platform-linux\s+\.ob-stage::after/);
   assert.doesNotMatch(topBar, /transition-\[filter\]/);
 });
+
+test("Linux flicker & freeze guards: no filter transition on cover-glow, no SoftShadow observers, no flushSync in ResizeObserver, no video blur on Linux", () => {
+  const css = fs.readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  const coverGlowRule = css.match(/html\.platform-linux\s+\.cover-glow-art\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.ok(coverGlowRule.length > 0, "expected html.platform-linux .cover-glow-art rule");
+  assert.doesNotMatch(coverGlowRule, /transition:\s*filter/, "filter transitions flicker WebKitGTK DMA-BUF layers");
+  assert.doesNotMatch(coverGlowRule, /will-change:[^;]*filter/, "will-change: filter stalls WebKitGTK compositor");
+  assert.match(css, /html\.platform-linux\s+\.tl-playing\s+\.cover-light[\s\S]*animation:\s*none/);
+  assert.match(css, /html\.platform-linux\s+:is\(\.cover-wall-row,\s*\.st-id-wall-row\)[\s\S]*will-change:\s*auto/);
+
+  const softShadow = fs.readFileSync(new URL("../src/components/SoftShadow.tsx", import.meta.url), "utf8");
+  assert.match(softShadow, /if\s*\(!ditherGlowSupported\(\)\)\s*return\s+null;/);
+
+  const smoothCovers = fs.readFileSync(new URL("../src/lib/smoothCovers.ts", import.meta.url), "utf8");
+  assert.match(smoothCovers, /isLinux/);
+
+  const nowPlaying = fs.readFileSync(new URL("../src/components/NowPlaying.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(nowPlaying, /new ResizeObserver\(\(\)\s*=>\s*flushSync\(/, "must not call flushSync inside ResizeObserver");
+  assert.match(nowPlaying, /isLinux[\s\S]*blur-\[20px\]|!isLinux[\s\S]*blur-\[20px\]/, "should avoid CSS blur-[20px] on fullscreen <video> on Linux");
+
+  const analysis = fs.readFileSync(new URL("../src/lib/analysis.ts", import.meta.url), "utf8");
+  assert.match(analysis, /isLinux/, "analysis should skip in-process OfflineAudioContext GStreamer decode on Linux");
+});
+
+test("Linux Account card replaces rotated mask-image with unrotated gradient scrim and fullscreen lyrics avoid WebKitGTK mask/blur/layer bugs", () => {
+  const css = fs.readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  assert.match(css, /html\.platform-linux\s+\.st-id-wall[\s\S]*mask-image:\s*none/, "Account wall should drop rotated mask-image on Linux");
+  assert.match(css, /html\.platform-linux\s+\.st-id::before[\s\S]*linear-gradient\(90deg/, "Account card should use unrotated fade scrim on Linux");
+  assert.match(css, /html\.platform-linux\s+\.fs-moving\s+\.lyrics-lines[\s\S]*will-change:\s*auto/, "Fullscreen lyrics must not promote huge .lyrics-lines layer on Linux");
+
+  const lyrics = fs.readFileSync(new URL("../src/components/SyncedLyrics.tsx", import.meta.url), "utf8");
+  assert.match(lyrics, /!isTouch\s*&&\s*!isLinux\s*&&\s*blurOn/, "SyncedLyrics should disable per-row blur on Linux WebKitGTK");
+  assert.match(lyrics, /isLinux/, "SyncedLyrics should avoid nested/scroller mask-image and background-clip edge sweeps on Linux");
+});
+
+test("RangeSeekBar guards commit with a synchronous ref so blur after pointerUp never double-seeks", () => {
+  const controls = fs.readFileSync(new URL("../src/components/Controls.tsx", import.meta.url), "utf8");
+  assert.match(controls, /dragValueRef/, "RangeSeekBar should track drag value in a ref cleared synchronously on commit");
+});

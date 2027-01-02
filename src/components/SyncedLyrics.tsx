@@ -25,7 +25,7 @@ import {
   type CSSProperties,
 } from "react";
 import { getPlaybackPosition } from "../lib/audio";
-import { isMobile, isTouch } from "../lib/platform";
+import { isLinux, isMobile, isTouch } from "../lib/platform";
 import { visibleLyricLines } from "../lib/lyricsLines";
 import { resolveRomanization } from "../lib/romanize";
 import { LYRICS_LOADING_LINES, pickLyricsLine } from "../lib/lyricsPhrases";
@@ -188,7 +188,7 @@ export function LyricsView({
   }
 
   if (synced && syncedOn && lines) {
-    const allowBlur = !isTouch && blurOn && !reduceBlur;
+    const allowBlur = !isTouch && !isLinux && blurOn && !reduceBlur;
     return (
       <SyncedLines
         lines={lines}
@@ -680,20 +680,29 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
   const topSpacer = "calc(10% + 4px)";
   const bottomSpacer = `max(12px, calc(${(1 - anchor) * 100}% - ${headFudge}px))`;
 
+  const verticalFadeMask: CSSProperties = {
+    // Lines melt into the dark at the panel edges instead of stopping hard.
+    maskImage: "linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)",
+    WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)",
+  };
+  const outerMask: CSSProperties | undefined = isLinux
+    ? // On WebKitGTK (Linux), putting mask-image directly on an overflow-y-auto scroller or
+      // nesting a mask inside another mask causes text clipping/disappearance during glides.
+      verticalFadeMask
+    : isMobile
+      ? undefined
+      : {
+          maskImage: "linear-gradient(to right, transparent 0%, black 24px, black calc(100% - 24px), transparent 100%)",
+          WebkitMaskImage: "linear-gradient(to right, transparent 0%, black 24px, black calc(100% - 24px), transparent 100%)",
+        };
+
   return (
     <div
       className="relative flex-1 min-h-0 -mx-6"
       // Horizontal twin of the vertical melt below: the live line's glow
       // fades toward the panel edges instead of stopping on a hard line.
       // iPhone and iPad draw no glow, and a mask inside a mask is redrawn on every frame of a scroll.
-      style={
-        isMobile
-          ? undefined
-          : {
-              maskImage: "linear-gradient(to right, transparent 0%, black 24px, black calc(100% - 24px), transparent 100%)",
-              WebkitMaskImage: "linear-gradient(to right, transparent 0%, black 24px, black calc(100% - 24px), transparent 100%)",
-            }
-      }
+      style={outerMask}
     >
       <div
         ref={containerRef}
@@ -703,11 +712,7 @@ function SyncedLines({ lines, variant, anchor, offset, source, romanOn, blurOn, 
           if (browsingRef.current) lastHandScroll.current = performance.now();
         }}
         className="absolute inset-0 overflow-y-auto scroll-host px-6 py-0"
-        style={{
-          // Lines melt into the dark at the panel edges instead of stopping hard.
-          maskImage: "linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)",
-          WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%)",
-        }}
+        style={isLinux ? undefined : verticalFadeMask}
       >
         <div aria-hidden="true" style={{ height: topSpacer, flexShrink: 0 }} />
         <div

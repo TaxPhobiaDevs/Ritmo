@@ -190,6 +190,7 @@ function RangeSeekBar({ large = false, showRemaining = false, thin = false, disa
   // seeking there would make playback jump around under the cursor. The real
   // seek happens once, on release (pointer up / keyboard key up).
   const [dragValue, setDragValue] = useState<number | null>(null);
+  const dragValueRef = useRef<number | null>(null);
   // A length not known yet (a song restored at launch that hasn't loaded) shows
   // where it will resume, over an empty bar.
   const known = duration > 0;
@@ -199,8 +200,10 @@ function RangeSeekBar({ large = false, showRemaining = false, thin = false, disa
   const bufPct = Math.min(100, Math.max(buffered * 100, pct));
 
   const commit = () => {
-    if (dragValue !== null) seek(Math.min(dragValue, max));
+    const target = dragValueRef.current;
+    dragValueRef.current = null;
     setDragValue(null);
+    if (target !== null) seek(Math.min(target, max));
   };
 
   return (
@@ -220,7 +223,10 @@ function RangeSeekBar({ large = false, showRemaining = false, thin = false, disa
         step={0.5}
         value={known ? shown : 0}
         onChange={(e) => {
-          if (!disabled) setDragValue(Number(e.target.value));
+          if (disabled) return;
+          const next = Number(e.target.value);
+          dragValueRef.current = next;
+          setDragValue(next);
         }}
         onPointerUp={(e) => {
           if (!disabled) commit();
@@ -230,7 +236,7 @@ function RangeSeekBar({ large = false, showRemaining = false, thin = false, disa
           if (!disabled) commit();
         }}
         onBlur={() => {
-          if (!disabled && dragValue !== null) commit();
+          if (!disabled && dragValueRef.current !== null) commit();
         }}
         className={`slider flex-1 ${thin ? "slider-thin" : ""} ${large ? "h-1.5" : ""} ${disabled ? "opacity-45 cursor-not-allowed" : ""}`}
         style={{ "--fill": `${pct}%`, "--buffered": `${bufPct}%` } as CSSProperties}

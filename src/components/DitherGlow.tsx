@@ -280,7 +280,7 @@ export function DitherGlow({
     }
     return (
       <div aria-hidden className={className} style={{ ...style, ...fb.outer }}>
-        {fb.srcLayer && <div aria-hidden style={fb.srcLayer} />}
+        {fb.srcLayer && <div aria-hidden className="dg-src" style={fb.srcLayer} />}
         {fb.overLayer && <div aria-hidden style={fb.overLayer} />}
       </div>
     );
